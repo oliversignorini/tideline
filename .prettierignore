@@ -8,3 +8,6 @@ adapters/django/
 
 # Local agent settings, not tracked
 .claude/
+
+# Synced from dotfiles (sync-standards.sh): reformatting here drifts from the source
+.github/workflows/
