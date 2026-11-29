@@ -1,0 +1,128 @@
+# Every pull request: the `checks:` block of orca.yaml (setup, lint, typecheck,
+# test, build), the same commands `slipway verify` runs for a factory job. Runs
+# on Ollie's VPS (self-hosted, label `ollie-vps`: 2 shared cores, 8 GB), where
+# minutes are not billed. Never point this at a hosted runner.
+#
+# One job, so dependencies install once, but each check also reports its own
+# status on the commit (`orca / lint`, `orca / test`, ...): the PR shows a tick
+# per check, and the run summary has the table with timings.
+#
+# The box takes one job at a time across every repo, so a run can sit in
+# "Set up runner" while another repo's job finishes. It keeps state between
+# runs (package caches, Docker images) and its user has no sudo: a check that
+# needs a system package needs it installed on the box first.
+#
+# Dependabot PRs stay on dependabot-ci.yml (hosted): new dependency code does
+# not run on a machine that persists. A repo with no orca.yaml, or none with a
+# `checks:` block, passes with a notice.
+name: orca-checks
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  group: orca-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: [self-hosted, ollie-vps]
+    timeout-minutes: 90
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run orca.yaml checks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A pull_request run's own SHA is the merge commit; the PR shows
+          # statuses on its head commit.
+          STATUS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const { spawnSync } = require('child_process');
+          const summary = (s) => fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + '\n');
+          const { GH_TOKEN, STATUS_SHA, RUN_URL, GITHUB_REPOSITORY, GITHUB_API_URL } = process.env;
+
+          // One commit status per check. Reporting is best effort: a failed
+          // post never changes the result of the run.
+          async function report(name, state, description) {
+            if (!GH_TOKEN || !STATUS_SHA) return;
+            // Three tries: a dropped connection once left a failed check showing
+            // "pending" on the PR for good.
+            let why = '';
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              try {
+                const r = await fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/statuses/${STATUS_SHA}`, {
+                  method: 'POST',
+                  headers: { authorization: `Bearer ${GH_TOKEN}`, accept: 'application/vnd.github+json' },
+                  body: JSON.stringify({ context: `orca / ${name}`, state, description, target_url: RUN_URL }),
+                });
+                if (r.ok) return;
+                why = `HTTP ${r.status}`;
+                if (r.status < 500) break;
+              } catch (e) {
+                why = e.message;
+              }
+              await new Promise((done) => setTimeout(done, 2000 * attempt));
+            }
+            console.log(`::warning::status for ${name} not posted (${why})`);
+          }
+
+          (async () => {
+            if (!fs.existsSync('orca.yaml')) {
+              console.log('::notice::no orca.yaml: nothing to check');
+              return 0;
+            }
+            // The block is flat `key: command` lines under `checks:`, as slipway reads it.
+            const checks = {};
+            let inside = false;
+            for (const line of fs.readFileSync('orca.yaml', 'utf8').split(/\r?\n/)) {
+              if (/^checks:\s*$/.test(line)) { inside = true; continue; }
+              if (inside && /^\S/.test(line)) break;
+              const m = inside && /^\s+(setup|test|lint|typecheck|build):\s*(.+?)\s*$/.exec(line);
+              if (m) checks[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+            }
+            const order = ['setup', 'lint', 'typecheck', 'test', 'build'].filter((k) => checks[k]);
+            if (order.length === 0) {
+              console.log('::notice::orca.yaml has no checks: block');
+              return 0;
+            }
+            for (const name of order) await report(name, 'pending', 'queued');
+            summary('| check | command | result | time |\n|---|---|---|---|');
+            let failed = false;
+            let setupFailed = false;
+            for (const name of order) {
+              // A failed setup makes every later result meaningless: stop there.
+              // Any other failure still lets the rest run, so one push shows them all.
+              if (setupFailed) {
+                summary(`| ${name} | \`${checks[name]}\` | not run (setup failed) | |`);
+                await report(name, 'error', 'not run: setup failed');
+                continue;
+              }
+              await report(name, 'pending', 'running');
+              console.log(`::group::${name}: ${checks[name]}`);
+              const t = Date.now();
+              const r = spawnSync('bash', ['-lc', checks[name]], { stdio: 'inherit' });
+              console.log('::endgroup::');
+              const ok = r.status === 0;
+              const secs = Math.round((Date.now() - t) / 1000);
+              summary(`| ${name} | \`${checks[name]}\` | ${ok ? 'pass' : 'FAIL (exit ' + r.status + ')'} | ${secs}s |`);
+              await report(name, ok ? 'success' : 'failure', `${ok ? 'passed' : 'failed'} in ${secs}s`);
+              if (name === 'setup' && !ok) setupFailed = true;
+              if (!ok) { failed = true; console.log(`::error::${name} failed: ${checks[name]}`); }
+            }
+            return failed ? 1 : 0;
+          })().then((code) => process.exit(code));
+          EOF
