@@ -1,0 +1,36 @@
+# Decisions
+
+From the 2026-11-30 session with Ollie (Linear design video, sync engine research, a survey of his repos). Research and survey: brain wiki `stack-standards`, "Instant feel".
+
+## Settled
+
+- **D1. What it is.** A hand-built sync engine, not PowerSync or another vendor. The browser holds a copy of the data; reads are local; a write applies locally at once, waits in an outbox, and syncs in the background; other clients get it live. (Ollie)
+- **D2. Shape.** One wire protocol, one TypeScript browser core, one thin server adapter per stack. Not a shared sync server. Each backend keeps its own auth and permissions. (Ollie)
+- **D3. Home.** A tool repo, `tools/tideline`, started from an empty repo: no stack template fits a library. (Ollie)
+- **D4. First adapters.** Django (keel) and Next + Drizzle (skiff) both land in the first version, so the protocol is proven stack-neutral from the start. (Ollie)
+- **D5. Harvest, don't invent.** Port, with their tests:
+  - sireline `apps/api/sireline/sync/` (`Change`, `SyncCounter`, `record_change()` under a counter-row lock, the `since` / `epoch` / `reset` endpoint): the pull half.
+  - sireline `apps/api/sireline/commands/` (`CommandReceipt` keyed by the client's command id, `base_version` conflicts): the push half.
+  - sireline `apps/mobile/src/lib/queue.ts`, `sync.ts`, `sync-once.ts`: the outbox state machine (queued, sent, accepted, rejected, conflicted, superseded) and the push-then-pull loop.
+  - keel `jobs/sse.py`, `pubsub.py` and `use-job-stream.ts`: live stream with a per-scope sequence, gap detection and a polling fallback.
+  - Idempotency: keel `core/idempotency.py`; skiff `idempotency_keys` table and transactional claim.
+  - sitepay-admin `subscription-registry.ts`: read for its lessons (shared channels, deletes invisible to filtered realtime), port later with the Supabase adapter.
+- **D6. Writes are named commands, not row patches.** The client sends `{id, name, args, base_versions}`; the server runs its own service function for that name. The client registers a local applier per command for the instant result. This matches sireline's commands and sitepay-admin's operation registry (ADR-0034).
+- **D7. The change log.** Every committed change writes a row `(scope, seq, kind, object_id, version)`; `seq` rises in commit order within a scope. Deletes are tombstone rows. Pull is `since=<seq>` and returns changed rows, tombstones and the new `seq`.
+- **D8. Scope.** A sync scope is whatever the host app isolates by (org, project, household, user). The adapter asks the host which scopes the caller may read. Sequences are per scope, as in sireline.
+- **D9. Permission changes.** Each scope has an epoch. A change to who may see what bumps it; a client holding an old epoch drops its local copy and bootstraps again. No per-row retroactive removal in v1.
+- **D10. Conflicts.** Rows carry a version. A command names the versions it was based on; the server accepts or answers `conflicted`. After every pull the client drops acknowledged commands and re-applies the pending ones on top of server state. Last write wins unless the command asks for a version check.
+- **D11. Ids.** Created rows get a client-generated UUIDv7, and adapters accept it. Command ids are client-generated and are the idempotency key.
+- **D12. Transport.** Plain HTTP: `pull`, `push`, and a server-sent-events stream that carries only "scope X is now at seq N". The client then pulls. Polling when the stream is down. In keel the three routes go through the Next proxy (ADR-0002) like the jobs stream.
+- **D13. Browser storage.** IndexedDB behind a small storage interface, an in-memory store on top with subscriptions. One tab syncs (Web Locks); the others follow over BroadcastChannel.
+- **D14. Local schema changes.** The store records a schema hash. A different hash clears the local copy and bootstraps again; pending outbox commands are kept. No local migrations in v1.
+- **D15. One contract, tested once.** A conformance suite drives any adapter over HTTP. An adapter is done when the suite passes against its demo app. A reference in-memory server in TypeScript passes it too and is what the browser core is tested against.
+- **D16. Out of the first version.** Partial or lazy sync (a scope bootstraps whole), merging concurrent text edits, undo/redo. Laravel, Supabase, Vue bindings and the Expo SQLite storage driver wait for milestone 4.
+
+## Open
+
+- The name `tideline` (Claude's pick).
+- How apps install it: git dependency, a private registry, or copied in like the `@ollie` registry.
+- Which product pilots it and on which screen. sireline is the obvious one; its phone app already runs the same design on SQLite and could converge later.
+- A size limit for a whole-scope bootstrap, and when partial sync becomes necessary.
+- Next + Neon live stream: Postgres LISTEN/NOTIFY against plain polling on serverless hosting.

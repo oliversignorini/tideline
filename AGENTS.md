@@ -1,23 +1,31 @@
-# <repo name>
+# tideline
 
-<One paragraph: what this is, who uses it, where it runs.>
+A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data, reads it locally, applies writes at once and syncs them to the server in the background; other clients get the change live. It is a library, not an app: one wire protocol, one browser core, and a thin server adapter per stack (Django, Next + Drizzle first). Read `docs/architecture/decisions.md` and `docs/architecture/plan.md` before any work.
 
 ## Commands
 
-- Install: `<cmd>`
-- Dev: `<cmd>`
-- Lint + typecheck: `<cmd>`
-- Unit tests: `<cmd>`
-- E2E: `<cmd>`
+Set by issue 1 (scaffold); update this section in that PR.
+
+- Install: `pnpm install` and `uv sync` (in `adapters/django`)
+- Lint + typecheck: `pnpm check`
+- Unit tests: `pnpm test`, `uv run pytest`
+- Conformance: `pnpm conformance <base-url>`
 
 ## Layout
 
-<The folders that matter and what lives in each.>
+- `packages/protocol`: the wire protocol: spec, TypeScript types, the reference server and the conformance suite.
+- `packages/client`: browser core: local store, outbox, sync loop, live stream, multi-tab.
+- `packages/react`: React bindings.
+- `adapters/django`, `adapters/drizzle`: server adapters. Each must pass the conformance suite.
+- `demo/`: one small app run against every adapter.
 
 ## Rules
 
 - Branch first, from `beta`; PR into `beta`. `beta` is released onto `main` as a tagged release (version tag + changelog). Conventional commits.
 - Test first for logic. Run lint, typecheck and the touched tests before you say it is done.
+- The protocol is the contract. A behaviour change lands in `docs/protocol.md` and the conformance suite first, then in the client and every adapter.
+- An adapter never decides who may see or change a row. It calls the host app's own scope and permission hooks.
+- Harvest before writing: the decisions file lists the code in Ollie's other repos to port. Copy it in with its tests; do not import across repos.
 - Domain terms: `GLOSSARY.md`. Decisions: `docs/adr/NNNN-*.md`. See `docs/agents/`.
 - Never read or commit secrets; only `.env.example` is tracked.
 
