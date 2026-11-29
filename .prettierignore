@@ -1,0 +1,10 @@
+dist/
+node_modules/
+coverage/
+pnpm-lock.yaml
+
+# Python package: ruff format owns it
+adapters/django/
+
+# Local agent settings, not tracked
+.claude/

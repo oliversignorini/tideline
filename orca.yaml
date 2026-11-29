@@ -1,0 +1,5 @@
+checks:
+  setup: pnpm bootstrap
+  lint: pnpm lint
+  typecheck: pnpm typecheck
+  test: pnpm test && uv run --frozen --directory adapters/django pytest
