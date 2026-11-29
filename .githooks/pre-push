@@ -1,0 +1,73 @@
+#!/bin/sh
+# pre-push: ESLint on the files this push changes; an error refuses the push.
+# Seconds, not the full gate: it catches what an agent's edit hook missed
+# (edits scripted through the shell, a hook that did not run). Needs Node and
+# an installed ESLint; without them it says lint was not run and lets the push
+# through. Deployed by chezmoi to ~/.config/git/hooks (global core.hooksPath).
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+command -v node >/dev/null 2>&1 || { echo "pre-push: lint not run (no node)" >&2; exit 0; }
+cd "$top" || exit 0
+
+# One line per pushed ref: <local ref> <local sha> <remote ref> <remote sha>.
+zero=0000000000000000000000000000000000000000
+files=$(
+  while read -r _ lsha _ rsha; do
+    [ "$lsha" = "$zero" ] && continue # deleting a branch
+    if [ "$rsha" = "$zero" ] || ! git cat-file -e "$rsha" 2>/dev/null; then
+      # New branch: everything since it left the base branch.
+      base=""
+      for b in origin/beta origin/main origin/master; do
+        git rev-parse -q --verify "$b" >/dev/null 2>&1 && { base=$(git merge-base "$b" "$lsha" 2>/dev/null); break; }
+      done
+      [ -n "$base" ] || continue
+      rsha=$base
+    fi
+    git diff --name-only --diff-filter=ACMR "$rsha" "$lsha" -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs'
+  done | sort -u
+)
+[ -n "$files" ] || exit 0
+
+# Each file is linted by the nearest folder above it that holds an ESLint
+# config, so a monorepo's per-app config is the one that applies.
+printf '%s\n' "$files" | node -e '
+const fs = require("fs"), path = require("path"), { spawnSync } = require("child_process");
+const top = process.cwd();
+const CONFIGS = ["eslint.config.mjs", "eslint.config.js", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts"];
+const groups = new Map();
+let skipped = 0;
+for (const f of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
+  if (!fs.existsSync(f)) continue; // changed on the branch, since deleted
+  let dir = path.dirname(path.resolve(f)), home = null;
+  for (;;) {
+    if (CONFIGS.some((c) => fs.existsSync(path.join(dir, c)))) { home = dir; break; }
+    if (dir === top || path.dirname(dir) === dir) break;
+    dir = path.dirname(dir);
+  }
+  if (!home) { skipped++; continue; }
+  if (!groups.has(home)) groups.set(home, []);
+  groups.get(home).push(path.resolve(f));
+}
+const bin = (dir) => {
+  for (let d = dir; ; d = path.dirname(d)) {
+    const b = path.join(d, "node_modules", "eslint", "bin", "eslint.js");
+    if (fs.existsSync(b)) return b;
+    if (d === top || path.dirname(d) === d) return null;
+  }
+};
+let failed = false, linted = 0;
+for (const [home, list] of groups) {
+  const eslint = bin(home);
+  if (!eslint) { console.error("pre-push: lint not run in " + (path.relative(top, home) || ".") + " (eslint not installed)"); continue; }
+  for (let i = 0; i < list.length; i += 40) { // stay under the Windows command-line limit
+    const chunk = list.slice(i, i + 40);
+    const r = spawnSync(process.execPath, [eslint, "--no-warn-ignored", "--quiet", ...chunk], { cwd: home, encoding: "utf8" });
+    linted += chunk.length;
+    if (r.status !== 0) { failed = true; process.stderr.write((r.stdout || "") + (r.stderr || "")); }
+  }
+}
+if (failed) {
+  console.error("\npre-push: ESLint errors in files this push changes. Fix them, commit, push again.");
+  process.exit(1);
+}
+if (linted) console.error("pre-push: eslint ok on " + linted + " changed file(s)");
+'

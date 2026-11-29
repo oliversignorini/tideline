@@ -1,0 +1,15 @@
+# Weekly; minor + patch grouped into one PR per ecosystem. Majors come alone.
+# Security updates (once enabled on the repo) get their own group per ecosystem.
+# sync-standards.sh drops the ecosystems a repo doesn't use (Dependabot fails
+# on a manifest it can't find).
+version: 2
+# Quotes follow each repo's prettier config, so keep prettier out of this block:
+# `prettier --check .` otherwise fails Dependabot PRs where singleQuote is on.
+# prettier-ignore
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      security: { applies-to: security-updates, patterns: ["*"] }
+      minor-and-patch: { update-types: [minor, patch] }
