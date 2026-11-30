@@ -186,7 +186,7 @@ export async function openSync({
       const put = new Set(page.rows.map(rowKey));
       const dropped = page.reset ? (cursor?.rows ?? []).filter((r) => !put.has(rowKey(r))) : [];
       for (const { kind, id, version } of page.rows)
-        held.set(rowKey({ kind, id }), { kind, id, version });
+        held.set(rowKey({ kind, id, version }), { kind, id, version });
       for (const r of page.deleted) held.delete(rowKey(r));
       // shortcut: the held list is rewritten on every page; key it per row if scopes grow past
       // a few thousand rows.
