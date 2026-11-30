@@ -10,7 +10,7 @@ All bodies are JSON (`snake_case` keys). All three routes sit under one base URL
 - **Row.** One synced object: a `kind` (`note`, `task`), an `id` and a `version`. Ids are UUIDs; a row the client creates gets a client-generated UUIDv7, and the adapter accepts it.
 - **Version.** An integer per row, starting at 1 and rising by one on every committed change, deletion included.
 - **Change log.** Every committed change writes `(scope, seq, kind, id, version)`. `seq` rises in commit order within a scope (a counter row locked by the writing transaction), so a client at `seq` N has seen every change up to N. A delete writes a tombstone entry like any other change.
-- **Epoch.** An opaque string per scope. It changes when the scope's data is replaced (a restore, a reseed) or when who may see what changes. A client holding an old epoch starts that scope again.
+- **Epoch.** An opaque, non-empty string per scope. It changes when the scope's data is replaced (a restore, a reseed) or when who may see what changes. A client holding an old epoch starts that scope again. A new epoch may restart `seq`, so `seq` values are only ever compared within one epoch.
 - **Command.** A named write. The client never sends row patches: it sends `{id, name, args, base_versions}` and the server runs its own service function for `name`. The client runs a local applier for the same name so the result shows at once.
 
 ## Pull
@@ -51,7 +51,7 @@ The server reads the change log after `since`, at most `limit` entries, and answ
 
 ### Epoch and reset
 
-The server answers `reset: true` when `since` is above 0 and either the client's `epoch` is not the current one, or `since` is past the scope's last `seq` (the data was restored to an earlier point). It then reads from 0, as for a bootstrap:
+The server answers `reset: true` when `since` is above 0 and either the client's `epoch` is missing or not the current one, or `since` is past the scope's last `seq` (the data was restored to an earlier point). It then reads from 0, as for a bootstrap:
 
 ```json PullResponse
 {
@@ -72,7 +72,7 @@ The server answers `reset: true` when `since` is above 0 and either the client's
 }
 ```
 
-On `reset` the client drops its local copy of that scope, keeps this page and the pages after it, and keeps its outbox: pending commands are re-applied on top. No per-row retroactive removal in v1: a permission change bumps the epoch and every client of that scope starts over.
+On `reset` the client drops its local copy of that scope, keeps this page and the pages after it, and keeps its outbox: `queued` and `sent` commands are re-applied on top. Its `accepted` commands are dropped, whatever their `seq`: their receipts' `seq` belongs to the old history, and the fresh copy already holds whatever of their effects survived the restore or reseed. No per-row retroactive removal in v1: a permission change bumps the epoch and every client of that scope starts over.
 
 A caller who may no longer read the scope at all gets `403 scope_forbidden` (below). The client drops its local copy of that scope and stops syncing it; its pending commands for that scope become `rejected` with `scope_forbidden`, so a person sees what did not sync.
 
@@ -158,13 +158,13 @@ A request that fails as a whole gets a non-2xx status and this body:
 { "error": { "code": "scope_forbidden", "message": "You can't read this scope." } }
 ```
 
-| Status | `code`            | Client does                                                           |
-| ------ | ----------------- | --------------------------------------------------------------------- |
-| 400    | `invalid_request` | Stops and reports: a client bug. Commands stay `sent`.                |
-| 401    | `unauthenticated` | Stops syncing until the host app signs in again.                      |
-| 403    | `scope_forbidden` | Drops the scope's local copy; its pending commands become `rejected`. |
-| 413    | `batch_too_large` | Sends smaller batches.                                                |
-| 500    | `internal_error`  | Retries with backoff.                                                 |
+| Status | `code`            | Client does                                                                  |
+| ------ | ----------------- | ---------------------------------------------------------------------------- |
+| 400    | `invalid_request` | Reports a client bug; the push's commands become `rejected`, the rest go on. |
+| 401    | `unauthenticated` | Stops syncing until the host app signs in again.                             |
+| 403    | `scope_forbidden` | Drops the scope's local copy; its pending commands become `rejected`.        |
+| 413    | `batch_too_large` | Sends smaller batches.                                                       |
+| 500    | `internal_error`  | Retries with backoff.                                                        |
 
 A network failure, or a 5xx without this body, is retried with backoff like a 500. A failed push leaves its commands `sent`; they go again, and replays answer any that already ran.
 
@@ -180,15 +180,18 @@ stateDiagram-v2
   sent --> accepted: receipt
   sent --> rejected: receipt
   sent --> conflicted: receipt
+  sent --> rejected: 400 invalid_request
+  queued --> rejected: 403 scope_forbidden
+  sent --> rejected: 403 scope_forbidden
   queued --> superseded: edited or discarded
   rejected --> superseded: resolved
   conflicted --> superseded: resolved
-  accepted --> [*]: a pull reached its seq
+  accepted --> [*]: a pull reached its seq, or a reset
 ```
 
 - **queued**: applied locally, not yet pushed.
-- **sent**: in a push with no receipt yet. Never edited while sent: wait for the receipt.
-- **accepted**: the receipt said so. Shown as synced only now. Dropped once a pull reaches the receipt's `seq`, because server state now carries it.
+- **sent**: in a push with no receipt yet. Never edited while sent: wait for the receipt, or for a `400` or `403` that rejects it.
+- **accepted**: the receipt said so. Shown as synced only now. Dropped once a pull in the same epoch reaches the receipt's `seq`, because server state now carries it, or on a `reset`.
 - **rejected**, **conflicted**: the local effect is rolled back (it is no longer re-applied). Held for a person, who edits it (a new `queued` command; the old one becomes `superseded`) or discards it.
 - **superseded**: replaced or discarded. Never sent again.
 

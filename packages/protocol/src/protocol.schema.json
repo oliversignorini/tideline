@@ -10,7 +10,7 @@
     },
     "Scope": { "type": "string", "minLength": 1, "maxLength": 128 },
     "Seq": { "type": "integer", "minimum": 0 },
-    "Epoch": { "type": "string", "maxLength": 64 },
+    "Epoch": { "type": "string", "minLength": 1, "maxLength": 64 },
     "Kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
     "Version": { "type": "integer", "minimum": 1 },
     "Code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
