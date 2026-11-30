@@ -80,6 +80,10 @@ export interface StreamEvent {
   epoch: string;
 }
 
+/** A push's limits. A command whose push alone is over MAX_PUSH_BYTES is `command_too_large`. */
+export const MAX_PUSH_COMMANDS = 200;
+export const MAX_PUSH_BYTES = 1024 * 1024;
+
 export type ErrorCode =
   "unauthenticated" | "scope_forbidden" | "invalid_request" | "batch_too_large" | "internal_error";
 

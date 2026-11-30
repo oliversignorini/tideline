@@ -1,7 +1,7 @@
 // The notes demo the conformance suite needs (docs/protocol.md, "Conformance"), on the reference server.
 import { CommandError, createReferenceServer, type CommandHandler } from "./server.ts";
 
-/** Bearer token → the scopes that user may read. ann reads a, bob reads b. */
+/** Bearer token → the scopes that user may read and write. ann has a, bob has b. */
 const READS: Record<string, string[]> = { ann: ["a"], bob: ["b"] };
 
 const id = (args: Record<string, unknown>) => {
@@ -27,9 +27,13 @@ export const notesCommands: Record<string, CommandHandler> = {
   "notes.delete": (tx, args) => tx.delete("note", id(args)),
 };
 
+const canAccess = (user: string, scope: string) =>
+  Object.hasOwn(READS, user) && READS[user]!.includes(scope);
+
 export const createDemoServer = () =>
   createReferenceServer({
     authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
-    canRead: (user, scope) => Object.hasOwn(READS, user) && READS[user]!.includes(scope),
+    canRead: canAccess,
+    canWrite: canAccess,
     commands: notesCommands,
   });
