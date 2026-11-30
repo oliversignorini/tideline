@@ -46,7 +46,7 @@ export class SyncError extends Error {
 
 export interface Sync {
   /** Pushes, then pulls every scope until caught up. Offline it does nothing. Rejects with a
-   * SyncError if a round fails; a retry is already scheduled unless it was a 401 or a 400. */
+   * SyncError if a round fails; a retry is already scheduled unless it was a 401 or every failing scope got a 400. */
   sync(): Promise<void>;
   /** Stops listening and retrying. */
   close(): void;
@@ -221,8 +221,9 @@ export async function openSync({
   }
 
   async function round() {
-    // One failing scope must not hold up the others: each goes, then the first failure is thrown.
-    let failure: unknown;
+    // One failing scope must not hold up the others: each goes, then one failure is thrown,
+    // a 401 first, then any retryable one, so a 400 elsewhere can't suppress the backoff.
+    const failures: unknown[] = [];
     for (const scope of [...scopes]) {
       if (closed) return;
       try {
@@ -230,10 +231,16 @@ export async function openSync({
         await pull(scope);
       } catch (error) {
         if (error instanceof SyncError && error.code === "scope_forbidden") await forbid(scope);
-        else failure ??= error;
+        else failures.push(error);
       }
     }
-    if (failure) throw failure;
+    const code = (e: unknown) => (e instanceof SyncError ? e.code : undefined);
+    if (failures.length)
+      throw (
+        failures.find((e) => code(e) === "unauthenticated") ??
+        failures.find((e) => code(e) !== "invalid_request") ??
+        failures[0]
+      );
   }
 
   let running: Promise<void> | undefined;

@@ -363,13 +363,15 @@ describe("sync loop", () => {
     );
     net.set(true, { quiet: true });
     await expect(sync.sync()).rejects.toMatchObject({ code: "internal_error" });
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(w.requests).toEqual([
-      "GET /pull?scope=bad",
-      "GET /pull?scope=a",
-      "GET /pull?scope=bad",
-      "GET /pull?scope=a",
-    ]);
+    await vi.advanceTimersByTimeAsync(1000); // the longest first retry
+    await vi.waitFor(() =>
+      expect(w.requests).toEqual([
+        "GET /pull?scope=bad",
+        "GET /pull?scope=a",
+        "GET /pull?scope=bad",
+        "GET /pull?scope=a",
+      ]),
+    );
   });
 
   it("pushes at most 200 commands at a time and halves a batch the server finds too large", async () => {
