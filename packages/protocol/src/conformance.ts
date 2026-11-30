@@ -7,10 +7,12 @@ import { schema } from "./index.ts";
 export interface ConformanceOptions {
   /** Defaults to the global fetch; tests pass a server's handler. */
   fetch?: typeof fetch;
-  /** `authorization` header values for the two users. */
+  /** `authorization` header values for the users. */
   authA?: string;
   authB?: string;
-  /** User A reads scopeA and not scopeB; user B reads scopeB and not scopeA. */
+  /** Reads both scopes and may write neither. */
+  authReader?: string;
+  /** User A reads and writes scopeA, not scopeB; user B reads and writes scopeB, not scopeA. */
   scopeA?: string;
   scopeB?: string;
   /** How long to wait for a stream event. */
@@ -45,6 +47,7 @@ export async function runConformance(
     fetch: doFetch = fetch,
     authA = "Bearer ann",
     authB = "Bearer bob",
+    authReader = "Bearer cat",
     scopeA = "a",
     scopeB = "b",
     streamTimeoutMs = 5000,
@@ -84,6 +87,7 @@ export async function runConformance(
   };
   const a = client(authA);
   const b = client(authB);
+  const reader = client(authReader);
 
   const create = (title: string, id = uuid()): Command => ({
     id: uuid(),
@@ -142,7 +146,9 @@ export async function runConformance(
       async () => {
         const epoch = await epochOf(scopeA);
         const [first, second] = [create("first"), create("second")];
-        const [r1, r2] = await commit(scopeA, first, second);
+        // One push each: batch order is the ordering check's.
+        const [r1] = await commit(scopeA, first);
+        const [r2] = await commit(scopeA, second);
         const after = await a.pull(scopeA, { since: r1!.seq, epoch });
         expect(!ids(after.rows).includes(noteId(first)), "a pull must skip entries up to since");
         expect(ids(after.rows).includes(noteId(second)), "a pull must carry entries after since");
@@ -155,7 +161,8 @@ export async function runConformance(
         expect(same(ids(one.rows), [noteId(first)]), "a page of one entry names one row");
         // A row changed several times appears once, at its current version.
         const busy = create("v1");
-        const [r3] = await commit(scopeA, busy, rename(noteId(busy), "v2"));
+        const [r3] = await commit(scopeA, busy);
+        await commit(scopeA, rename(noteId(busy), "v2"));
         await commit(scopeA, rename(noteId(busy), "v3"));
         const page = await a.pull(scopeA, { since: r3!.seq - 1, epoch });
         const rows = page.rows.filter((r) => r.id === noteId(busy));
@@ -197,6 +204,11 @@ export async function runConformance(
         expect(same(x, y), "concurrent replays must get the same receipt");
         const raced = await a.pull(scopeA, { since: quiet.seq, epoch });
         expect(raced.seq === quiet.seq + 1, "concurrent replays must apply once");
+        const [taken] = await b.push(scopeB, [c]);
+        expect(
+          taken?.status === "rejected" && taken.code === "command_id_in_use",
+          `a command id used in another scope must be rejected: ${JSON.stringify(taken)}`,
+        );
       },
     ],
     [
@@ -267,11 +279,6 @@ export async function runConformance(
         const epoch = await epochOf(scopeA);
         const mine = create("only in A");
         const [r] = await commit(scopeA, mine);
-        const [taken] = await b.push(scopeB, [mine]);
-        expect(
-          taken?.status === "rejected" && taken.code === "command_id_in_use",
-          `a command id used in another scope must be rejected: ${JSON.stringify(taken)}`,
-        );
         await commit(scopeB, create("only in B"));
         const quiet = await a.pull(scopeA, { since: r!.seq, epoch });
         expect(quiet.rows.length === 0, "a write to scope B must not reach scope A");
@@ -286,17 +293,43 @@ export async function runConformance(
       },
     ],
     [
+      "write permission",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [anchor] = await commit(scopeA, create("anchor"));
+        const c = create("read-only");
+        const [denied] = await reader.push(scopeA, [c]);
+        expect(
+          denied?.status === "rejected" && denied.code === "permission_denied",
+          `a push to a scope the caller only reads must be permission_denied: ${JSON.stringify(denied)}`,
+        );
+        const quiet = await a.pull(scopeA, { since: anchor!.seq, epoch });
+        expect(quiet.rows.length === 0, "a denied command must write nothing");
+        // Nothing ran, so nothing was stored: the same command runs for a writer.
+        await commit(scopeA, c);
+      },
+    ],
+    [
       "stream poke",
       async () => {
-        const res = await a.call(`/stream?${new URLSearchParams({ scope: scopeA })}`);
+        const query = new URLSearchParams([
+          ["scope", scopeA],
+          ["scope", scopeB],
+        ]);
+        const res = await reader.call(`/stream?${query}`);
         expect(res.status === 200 && res.body, `stream answered ${res.status}`);
         const events = sse(res.body, streamTimeoutMs);
         try {
-          const open = await events.next();
-          expect(open.scope === scopeA, "the stream must open with the scope's position");
+          const opened = [await events.next(), await events.next()];
+          const scopes = opened.map((e) => e.scope).sort();
+          expect(
+            same(scopes, [scopeA, scopeB].sort()),
+            `the stream must open with one event per scope: ${scopes}`,
+          );
+          const open = opened.find((e) => e.scope === scopeA)!;
           const [r] = await commit(scopeA, create("poke"));
           let event = open;
-          while (event.seq < r!.seq) event = await events.next();
+          while (event.scope !== scopeA || event.seq < r!.seq) event = await events.next();
           expect(event.epoch === open.epoch, "a poke carries the scope's epoch");
         } finally {
           await events.close();

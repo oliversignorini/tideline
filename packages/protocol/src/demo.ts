@@ -1,8 +1,14 @@
 // The notes demo the conformance suite needs (docs/protocol.md, "Conformance"), on the reference server.
-import { CommandError, createReferenceServer, type CommandHandler } from "./server.ts";
+import {
+  CommandError,
+  createReferenceServer,
+  type CommandHandler,
+  type ReferenceServerOptions,
+} from "./server.ts";
 
-/** Bearer token → the scopes that user may read and write. ann has a, bob has b. */
-const READS: Record<string, string[]> = { ann: ["a"], bob: ["b"] };
+/** Bearer token → scopes. ann reads and writes a, bob reads and writes b, cat only reads both. */
+const READS: Record<string, string[]> = { ann: ["a"], bob: ["b"], cat: ["a", "b"] };
+const WRITES: Record<string, string[]> = { ann: ["a"], bob: ["b"] };
 
 const id = (args: Record<string, unknown>) => {
   if (typeof args.id !== "string") throw new CommandError("invalid_args", "Needs an id.");
@@ -27,13 +33,15 @@ export const notesCommands: Record<string, CommandHandler> = {
   "notes.delete": (tx, args) => tx.delete("note", id(args)),
 };
 
-const canAccess = (user: string, scope: string) =>
-  Object.hasOwn(READS, user) && READS[user]!.includes(scope);
+const allows = (table: Record<string, string[]>) => (user: string, scope: string) =>
+  Object.hasOwn(table, user) && table[user]!.includes(scope);
 
-export const createDemoServer = () =>
+/** `overrides` lets a test break one hook. */
+export const createDemoServer = (overrides: Partial<ReferenceServerOptions> = {}) =>
   createReferenceServer({
     authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
-    canRead: canAccess,
-    canWrite: canAccess,
+    canRead: allows(READS),
+    canWrite: allows(WRITES),
     commands: notesCommands,
+    ...overrides,
   });

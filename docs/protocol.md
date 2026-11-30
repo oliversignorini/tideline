@@ -205,9 +205,9 @@ stateDiagram-v2
 
 ## Conformance
 
-`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, stream poke. `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
+`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, stream poke (one event per scope on a two-scope stream). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
 
-- **Two users**, as `authorization` header values: `TIDELINE_AUTH_A` (default `Bearer ann`) and `TIDELINE_AUTH_B` (default `Bearer bob`). User A reads scope `TIDELINE_SCOPE_A` (default `a`) and not scope B; user B reads `TIDELINE_SCOPE_B` (default `b`) and not scope A.
+- **Three users**, as `authorization` header values: `TIDELINE_AUTH_A` (default `Bearer ann`), `TIDELINE_AUTH_B` (default `Bearer bob`) and `TIDELINE_AUTH_READER` (default `Bearer cat`). User A reads and writes scope `TIDELINE_SCOPE_A` (default `a`) and not scope B; user B reads and writes `TIDELINE_SCOPE_B` (default `b`) and not scope A; the reader reads both and writes neither.
 - **A `note` kind** with three commands, none with base-version rules of its own: `notes.create {id, title}` writes `{title}` and returns `{id}`; `notes.rename {id, title}` sets the title, or rejects `not_found`; `notes.delete {id}` deletes it.
 
 The suite only adds notes, so it can run against a demo that already holds data, but nothing else may write to the two scopes while it runs. It never needs an epoch bump: a stale epoch, a missing one and `since` past the last `seq` each must reset.

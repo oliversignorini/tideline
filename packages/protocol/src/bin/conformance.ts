@@ -10,6 +10,7 @@ const env = process.env;
 const results = await runConformance(base, {
   authA: env.TIDELINE_AUTH_A,
   authB: env.TIDELINE_AUTH_B,
+  authReader: env.TIDELINE_AUTH_READER,
   scopeA: env.TIDELINE_SCOPE_A,
   scopeB: env.TIDELINE_SCOPE_B,
 });
