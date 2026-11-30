@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+import "fake-indexeddb/auto";
+
+import {
+  type ApplierTx,
+  type Network,
+  openCommands,
+  openIndexedDbStorage,
+  openLocalStore,
+  openOutbox,
+  openSync,
+} from "@tideline/client";
+import { createDemoServer } from "@tideline/protocol/demo";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { afterEach, expect, expectTypeOf, it } from "vitest";
+
+import { createTideline, type Client } from "./index";
+
+interface Note {
+  title: string;
+}
+
+const appliers = {
+  "notes.create": (tx: ApplierTx, args: { id: string; title: string }) =>
+    tx.put("note", args.id, { title: args.title }),
+};
+
+const { Provider, useCollection, useCommand, useSyncStatus } = createTideline<
+  { note: Note },
+  typeof appliers
+>();
+
+let online = true;
+const changes = new EventTarget();
+const network: Network = {
+  online: () => online,
+  subscribe(onChange) {
+    changes.addEventListener("change", onChange);
+    return () => changes.removeEventListener("change", onChange);
+  },
+};
+const setOnline = (value: boolean) => {
+  online = value;
+  changes.dispatchEvent(new Event("change"));
+};
+
+const opened: { close(): void }[] = [];
+afterEach(() => {
+  cleanup();
+  for (const o of opened.splice(0)) o.close();
+  online = true;
+});
+
+let dbCount = 0;
+async function openClient(): Promise<Client> {
+  const server = createDemoServer();
+  const storage = await openIndexedDbStorage(`tideline-react-${++dbCount}`);
+  const store = await openLocalStore({ storage, schemaHash: "h1" });
+  const outbox = await openOutbox(storage);
+  const commands = openCommands({ store, outbox, appliers });
+  const sync = await openSync({
+    url: "http://tideline.test",
+    scopes: ["a"],
+    headers: { authorization: "Bearer ann" },
+    storage,
+    store,
+    outbox,
+    commands,
+    fetch: async (input, init) => {
+      if (!online) throw new TypeError("Failed to fetch");
+      return server.handle(new Request(input, init));
+    },
+    network,
+  });
+  opened.push(sync, storage);
+  await sync.sync();
+  return { store, commands, sync };
+}
+
+function Notes() {
+  const notes = useCollection("note");
+  const create = useCommand("notes.create");
+  const { online, pending, error } = useSyncStatus();
+  return (
+    <>
+      <ul>
+        {notes.map((n) => (
+          <li key={n.id}>{n.data.title}</li>
+        ))}
+      </ul>
+      <p>{`${online ? "online" : "offline"}, ${pending} pending${error ? ", failed" : ""}`}</p>
+      <button onClick={() => void create("a", { id: crypto.randomUUID(), title: "Hello" })}>
+        Add
+      </button>
+    </>
+  );
+}
+
+it("shows a command's result at once and the sync status as it changes", async () => {
+  const client = await openClient();
+  render(
+    <Provider client={client}>
+      <Notes />
+    </Provider>,
+  );
+  expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  screen.getByText("online, 0 pending");
+
+  act(() => setOnline(false));
+  screen.getByText("offline, 0 pending");
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect(screen.getByRole("listitem").textContent).toBe("Hello");
+  await screen.findByText("offline, 1 pending");
+
+  act(() => setOnline(true));
+  await screen.findByText("online, 0 pending");
+  expect(screen.getByRole("listitem").textContent).toBe("Hello");
+});
+
+it("re-renders when the server sends rows", async () => {
+  const client = await openClient();
+  render(
+    <Provider client={client}>
+      <Notes />
+    </Provider>,
+  );
+  act(() => {
+    void client.store.write({
+      put: [{ kind: "note", id: "n1", version: 1, data: { title: "From the server" } }],
+    });
+  });
+  expect(screen.getByRole("listitem").textContent).toBe("From the server");
+});
+
+it("refuses a hook outside the Provider", () => {
+  expect(() => renderHook(() => useCollection("note"))).toThrow(/inside <Provider>/);
+});
+
+it("types the hooks from the collection and command definitions", () => {
+  // Compile-time checks: `pnpm typecheck` fails if these stop holding.
+  function typed() {
+    const notes = useCollection("note");
+    expectTypeOf(notes[0]!.data).toEqualTypeOf<Note>();
+    // @ts-expect-error not a collection
+    useCollection("task");
+
+    const create = useCommand("notes.create");
+    expectTypeOf(create).parameter(1).toEqualTypeOf<{ id: string; title: string }>();
+    // @ts-expect-error args missing a field
+    void create("a", { id: "n1" });
+    // @ts-expect-error not a command
+    useCommand("notes.archive");
+  }
+  expect(typed).toBeTypeOf("function");
+});
