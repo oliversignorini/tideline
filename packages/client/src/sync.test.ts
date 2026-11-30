@@ -59,6 +59,8 @@ function fakeStream() {
   const fake = {
     /** Sent as each connection opens, as a server sends each scope's place. */
     opening: "",
+    /** Connections the client has cancelled. */
+    cancelled: 0,
     respond() {
       if (!up) return new Response(null, { status: 503 });
       const body = new ReadableStream<Uint8Array>({
@@ -66,6 +68,7 @@ function fakeStream() {
           controller = c;
           if (fake.opening) c.enqueue(new TextEncoder().encode(fake.opening));
         },
+        cancel: () => void fake.cancelled++,
       });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     },
@@ -582,5 +585,40 @@ describe("live stream", () => {
     await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
     c.sync.close();
     await vi.waitFor(() => expect(cancelled).toHaveBeenCalled());
+  });
+
+  it("backs off a stream that sends its opening events and ends, as a proxy cutoff does", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    stream.respond = () =>
+      new Response(seqFrame("a", 0, "e1"), { headers: { "content-type": "text/event-stream" } });
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    for (let i = 0; i < 60; i++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await new Promise((r) => setImmediate(r));
+    }
+    // 1s doubling to 30s, at most half off: no more than 7 connects in a minute.
+    expect(c.requests.filter((r) => r.startsWith("GET /stream")).length).toBeLessThanOrEqual(7);
+  });
+
+  it("closes the stream when the server says sign in again", async () => {
+    const stream = fakeStream();
+    const c = await open({ live: true, stream, token: "" });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "unauthenticated" });
+    await vi.waitFor(() => expect(stream.cancelled).toBe(1));
+  });
+
+  it("stops polling when the server says sign in again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    stream.restore = () => {};
+    stream.respond = () => new Response(null, { status: 503 });
+    const c = await open({ live: true, stream, token: "" });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "unauthenticated" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
