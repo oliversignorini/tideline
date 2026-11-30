@@ -41,6 +41,7 @@ describe("conformance", () => {
       "version conflicts",
       "epoch reset",
       "scope isolation",
+      "write permission",
       "stream poke",
     ]);
   });
@@ -55,6 +56,21 @@ describe("conformance", () => {
   });
 
   const broken: [string, string, (server: ReferenceServer) => typeof fetch][] = [
+    [
+      "a push that runs a batch backwards",
+      "ordering",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        if (!req.url.endsWith("/push")) return s.handle(req);
+        const body = await req.json();
+        body.commands.reverse();
+        const res = await s.handle(new Request(req.url, { ...init, body: JSON.stringify(body) }));
+        if (res.status !== 200) return res;
+        const out = await res.json();
+        out.results.reverse();
+        return Response.json(out);
+      },
+    ],
     [
       "a pull that drops tombstones",
       "tombstones",
@@ -85,13 +101,13 @@ describe("conformance", () => {
         ),
     ],
     [
-      "a pull that ignores since",
+      "a pull that ignores limit",
       "since",
       (s) =>
         fetcher(s, async (req, res) => {
           const url = new URL(req.url);
-          if (!url.pathname.endsWith("/pull") || !url.searchParams.has("since")) return res;
-          url.searchParams.delete("since");
+          if (!url.pathname.endsWith("/pull") || !url.searchParams.has("limit")) return res;
+          url.searchParams.delete("limit");
           return s.handle(new Request(url, req));
         }),
     ],
@@ -123,15 +139,14 @@ describe("conformance", () => {
       },
     ],
     [
-      "a server that lets anyone read any scope",
+      "an adapter that skips the read hook",
       "scope isolation",
-      (s) => async (input, init) => {
-        const req = new Request(input, init);
-        // Everyone is user A.
-        const headers = new Headers(req.headers);
-        headers.set("authorization", "Bearer ann");
-        return s.handle(new Request(req, { headers }));
-      },
+      () => fetcher(createDemoServer({ canRead: () => true })),
+    ],
+    [
+      "an adapter that skips the write hook",
+      "write permission",
+      () => fetcher(createDemoServer({ canWrite: () => true })),
     ],
     [
       "a stream that only sends its opening event",
@@ -151,6 +166,16 @@ describe("conformance", () => {
         );
       },
     ],
+    [
+      "a stream that only follows its first scope",
+      "stream poke",
+      (s) => async (input, init) => {
+        const url = new URL(new Request(input, init).url);
+        const [first] = url.searchParams.getAll("scope");
+        if (url.pathname.endsWith("/stream") && first) url.searchParams.set("scope", first);
+        return s.handle(new Request(url, init));
+      },
+    ],
   ];
 
   it.each(broken)("fails against %s", async (_, check, make) => {
@@ -158,6 +183,6 @@ describe("conformance", () => {
       fetch: make(createDemoServer()),
       streamTimeoutMs: 300,
     });
-    expect(failed(results)).toContain(check);
+    expect(failed(results)).toEqual([check]);
   });
 });
