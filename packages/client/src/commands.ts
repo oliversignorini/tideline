@@ -34,6 +34,9 @@ export interface Commands {
   rebase(): void;
 }
 
+// protocol.schema.json's Command.name.
+const COMMAND_NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
+
 // Still shown: not yet answered, or accepted but not yet in a pulled server state.
 const LIVE = new Set<OutboxEntry["state"]>(["queued", "sent", "accepted"]);
 
@@ -109,6 +112,9 @@ export function openCommands({
   return {
     rebase,
     async run(scope, name, args, { base_versions } = {}) {
+      // The server refuses the whole push holding a malformed name (400), so refuse it here.
+      if (!COMMAND_NAME.test(name) || name.length > 64)
+        throw new Error(`"${name}" is not a command name.`);
       const command = { id: uuidv7(), name, args, ...(base_versions && { base_versions }) };
       const entry: OutboxEntry = { scope, command, state: "queued" };
       store.setPending(replay([...live(), entry], entry));

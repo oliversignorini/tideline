@@ -60,6 +60,12 @@ interface Cursor {
   rows: RowRef[];
 }
 
+const BY_STATUS: Record<number, string> = {
+  401: "unauthenticated",
+  403: "scope_forbidden",
+  413: "batch_too_large",
+};
+
 const cursorKey = (scope: Scope) => `cursor:${scope}`;
 const rowKey = ({ kind, id }: RowRef) => `${kind}/${id}`;
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
@@ -108,13 +114,17 @@ export async function openSync({
     }
     if (res.ok) return (await res.json()) as T;
     const body = (await res.json().catch(() => undefined)) as ErrorResponse | undefined;
-    // A failure without the error body is retried like a 500.
-    throw new SyncError(res.status, body?.error?.code ?? "internal_error", body?.error?.message);
+    // The status decides; a proxy or a login page may answer without the error body. Any other
+    // failure is retried like a 500.
+    const code = BY_STATUS[res.status] ?? body?.error?.code ?? "internal_error";
+    throw new SyncError(res.status, code, body?.error?.message);
   }
 
-  const settle = async (transition: Parameters<Outbox["update"]>[0]) => {
-    await outbox.update(transition);
+  // The outbox changes in memory at once: rebuild the view now, even if the disk write fails.
+  const settle = (transition: Parameters<Outbox["update"]>[0]) => {
+    const saved = outbox.update(transition);
     commands.rebase();
+    return saved;
   };
 
   async function push(scope: Scope) {
@@ -161,7 +171,7 @@ export async function openSync({
   }
 
   async function pull(scope: Scope) {
-    for (;;) {
+    while (!closed) {
       const cursor = cursors.get(scope);
       const query = new URLSearchParams({ scope });
       if (cursor) {
@@ -182,11 +192,15 @@ export async function openSync({
       const next: Cursor = { seq: page.seq, epoch: page.epoch, rows: [...held.values()] };
 
       // Rows before the cursor: a crash between the two writes only pulls the page again.
-      await store.write({ put: page.rows, delete: [...page.deleted, ...dropped] });
+      // Server rows and the rebuilt view land in one tick, so nothing shows a command twice.
+      const wrote = store.write({ put: page.rows, delete: [...page.deleted, ...dropped] });
+      const acked = settle((q) => acknowledge(q, scope, page.reset ? Infinity : page.seq));
+      await Promise.all([wrote, acked]);
       await storage.write([{ type: "put", store: "meta", key: cursorKey(scope), value: next }]);
       cursors.set(scope, next);
-      await settle((q) => acknowledge(q, scope, page.reset ? Infinity : page.seq));
       if (!page.has_more) return;
+      if (!page.reset && page.seq <= (cursor?.seq ?? 0))
+        throw new SyncError(200, "internal_error", "Pull said has_more but did not advance.");
     }
   }
 
@@ -206,15 +220,19 @@ export async function openSync({
   }
 
   async function round() {
+    // One failing scope must not hold up the others: each goes, then the first failure is thrown.
+    let failure: unknown;
     for (const scope of [...scopes]) {
+      if (closed) return;
       try {
         await push(scope);
         await pull(scope);
       } catch (error) {
         if (error instanceof SyncError && error.code === "scope_forbidden") await forbid(scope);
-        else throw error;
+        else failure ??= error;
       }
     }
+    if (failure) throw failure;
   }
 
   let running: Promise<void> | undefined;
@@ -254,9 +272,7 @@ export async function openSync({
 
   const kick = () => void sync().catch(() => {});
   const unsubscribe = network.subscribe(() => {
-    if (!network.online()) return;
-    attempt = 0;
-    kick();
+    if (network.online()) kick();
   });
   kick();
 

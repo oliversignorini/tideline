@@ -27,8 +27,6 @@ const appliers: Record<string, Applier> = {
     tx.put("note", args.id as string, { ...n.data, title: args.title });
   },
   "notes.delete": (tx, args) => tx.delete("note", args.id as string),
-  // A name the server's schema refuses: its push is a 400.
-  Bad: () => {},
 };
 
 function fakeNetwork() {
@@ -233,6 +231,43 @@ describe("sync loop", () => {
     expect(c.requests).toEqual(["GET /pull?scope=a"]);
   });
 
+  it("reads a 401 without the error body, as a login page sends it, as sign in again", async () => {
+    const net = fakeNetwork();
+    net.set(false);
+    const c = await open({ net });
+    c.failWith(new Response("<html>Sign in</html>", { status: 401 }));
+    net.set(true, { quiet: true });
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "unauthenticated" });
+  });
+
+  it("keeps syncing the other scopes while one fails", async () => {
+    const server = createDemoServer({ canRead: () => true, canWrite: () => true });
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    const net = fakeNetwork();
+    net.set(false);
+    const storage = await openIndexedDbStorage(freshName());
+    const store = await openLocalStore({ storage, schemaHash: "h1" });
+    const outbox = await openOutbox(storage);
+    const commands = openCommands({ store, outbox, appliers });
+    const w = wire(server, net);
+    const sync = await openSync({
+      url: URL_BASE,
+      scopes: ["broken", "a"],
+      headers: { authorization: "Bearer ann" },
+      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network },
+    });
+    opened.push(sync, storage);
+    w.failWith(Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 }));
+    net.set(true, { quiet: true });
+    await expect(sync.sync()).rejects.toMatchObject({ code: "internal_error" });
+    expect(
+      store
+        .collection("note")
+        .all()
+        .map((r) => r.data.title),
+    ).toEqual(["Buy rope"]);
+  });
+
   it("drops a scope it may no longer read and rejects its pending commands", async () => {
     let readable = true;
     const server = createDemoServer({ canRead: () => readable });
@@ -258,7 +293,10 @@ describe("sync loop", () => {
     const c = await open();
     await c.sync.sync();
     c.net.set(false);
-    await c.commands.run("a", "Bad", {});
+    c.failWith(
+      Response.json({ error: { code: "invalid_request", message: "x" } }, { status: 400 }),
+    );
+    await c.commands.run("a", "notes.create", { id: "n0", title: "Refused" });
     await c.commands.run("a", "notes.create", { id: "n1", title: "x".repeat(1024 * 1024) });
     await c.commands.run("a", "notes.create", { id: "n2", title: "Fix the gate" });
     c.net.set(true);

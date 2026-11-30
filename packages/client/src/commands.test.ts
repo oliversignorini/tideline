@@ -81,6 +81,8 @@ describe("commands and local appliers", () => {
   it("refuses an unknown command or one whose applier throws, and queues nothing", async () => {
     const { storage, outbox, commands, notes } = await open();
     await expect(commands.run("a", "notes.nope", {})).rejects.toThrow(/notes\.nope/);
+    // A name the server's schema refuses would fail its whole push.
+    await expect(commands.run("a", "Notes.Create", {})).rejects.toThrow(/not a command name/);
     await expect(commands.run("a", "notes.rename", { id: "x", title: "t" })).rejects.toThrow(
       "No such note.",
     );
