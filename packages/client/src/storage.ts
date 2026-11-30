@@ -38,18 +38,27 @@ export async function openIndexedDbStorage(name: string): Promise<Storage> {
   return {
     get: (store, key) => read(store, (s) => s.get(key)),
     getAll: (store) => read(store, (s) => s.getAll()),
-    write(ops) {
-      const tx = db.transaction(STORES, "readwrite");
-      for (const op of ops) {
-        const s = tx.objectStore(op.store);
-        if (op.type === "put") s.put(op.value, op.key);
-        else if (op.type === "delete") s.delete(op.key);
-        else s.clear();
-      }
-      return new Promise((resolve, reject) => {
+    async write(ops) {
+      if (ops.length === 0) return; // a transaction over no stores throws
+      const tx = db.transaction([...new Set(ops.map((op) => op.store))], "readwrite");
+      const committed = new Promise<void>((resolve, reject) => {
         tx.oncomplete = () => resolve();
         tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("storage write aborted"));
       });
+      committed.catch(() => {}); // the caller sees the op's own error below instead
+      try {
+        for (const op of ops) {
+          const s = tx.objectStore(op.store);
+          if (op.type === "put") s.put(op.value, op.key);
+          else if (op.type === "delete") s.delete(op.key);
+          else s.clear();
+        }
+      } catch (error) {
+        // An op that throws (an uncloneable value) must not let the earlier ops commit.
+        tx.abort();
+        throw error;
+      }
+      return committed;
     },
     close: () => db.close(),
   };

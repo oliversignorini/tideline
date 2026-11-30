@@ -87,7 +87,14 @@ export async function openLocalStore({
       for (const kind of touched) {
         const entry = kindOf(kind);
         entry.snapshot = undefined;
-        for (const listener of entry.listeners) listener();
+        for (const listener of entry.listeners) {
+          // One broken subscriber must not hide the change from the rest or lose `saved`.
+          try {
+            listener();
+          } catch (error) {
+            console.error(error);
+          }
+        }
       }
       return saved;
     },
