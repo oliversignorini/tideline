@@ -44,12 +44,17 @@ jobs:
           $pm run --if-present typecheck
           $pm run --if-present test:unit || $pm run --if-present test
 
-      # Python: uv projects only.
-      - if: hashFiles('uv.lock') != ''
+      # Python: every uv project, at the root or nested (adapters/django/uv.lock).
+      - if: hashFiles('**/uv.lock') != ''
         run: |
-          uv sync --frozen
-          if uv run --frozen ruff --version >/dev/null 2>&1; then uv run --frozen ruff check .; fi
-          if uv run --frozen pytest --version >/dev/null 2>&1; then uv run --frozen pytest -m "not e2e"; fi
+          for lock in $(git ls-files '*uv.lock'); do
+            (
+              cd "$(dirname "$lock")"
+              uv sync --frozen
+              if uv run --frozen ruff --version >/dev/null 2>&1; then uv run --frozen ruff check .; fi
+              if uv run --frozen pytest --version >/dev/null 2>&1; then uv run --frozen pytest -m "not e2e"; fi
+            )
+          done
 
       # Rust.
       - if: hashFiles('Cargo.lock') != ''
