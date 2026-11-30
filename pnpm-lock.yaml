@@ -205,10 +205,10 @@ importers:
         specifier: ^6.2.8
         version: 6.2.8
       playwright-core:
-        specifier: 1.65.1
+        specifier: ^1.65.1
         version: 1.65.1
       vite:
-        specifier: 8.4.0
+        specifier: ^8.4.0
         version: 8.4.0(@types/node@22.20.7)
 
   packages/protocol:
