@@ -101,6 +101,76 @@ describe("conformance", () => {
         ),
     ],
     [
+      "a reset that reads from since - 1",
+      "epoch reset",
+      (s) =>
+        fetcher(s, async (req, res) => {
+          const url = new URL(req.url);
+          if (!url.pathname.endsWith("/pull") || res.status !== 200) return res;
+          const body = await res.json();
+          if (!body.reset) return Response.json(body);
+          url.searchParams.set("since", String(Number(url.searchParams.get("since")) - 1));
+          url.searchParams.set("epoch", body.epoch);
+          const mid = await (await s.handle(new Request(url, req))).json();
+          return Response.json({ ...mid, reset: true });
+        }),
+    ],
+    [
+      "a pull of scope B that always has more",
+      "scope isolation",
+      (s) =>
+        fetcher(s, async (req, res) => {
+          const url = new URL(req.url);
+          if (!url.pathname.endsWith("/pull") || url.searchParams.get("scope") !== "b") return res;
+          if (res.status !== 200) return res;
+          const body = await res.json();
+          const since = Number(url.searchParams.get("since") ?? 0);
+          return Response.json({ ...body, has_more: true, seq: Math.max(body.seq, since) + 1 });
+        }),
+    ],
+    [
+      "a write hook that denies only the first command of a batch",
+      "write permission",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        if (!req.url.endsWith("/push") || req.headers.get("authorization") !== "Bearer cat")
+          return s.handle(req);
+        const body = await req.json();
+        const push = (auth: string, commands: unknown[]) =>
+          s
+            .handle(
+              new Request(req.url, {
+                method: "POST",
+                headers: { authorization: auth, "content-type": "application/json" },
+                body: JSON.stringify({ ...body, commands }),
+              }),
+            )
+            .then((r) => r.json());
+        const [head, ...rest] = body.commands;
+        const first = await push("Bearer cat", [head]);
+        if (!rest.length) return Response.json(first);
+        const others = await push("Bearer ann", rest);
+        return Response.json({ results: [...first.results, ...others.results] });
+      },
+    ],
+    [
+      "a write hook checked before replays",
+      "write permission",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        if (!req.url.endsWith("/push") || req.headers.get("authorization") !== "Bearer cat")
+          return s.handle(req);
+        const body = await req.json();
+        return Response.json({
+          results: body.commands.map((c: { id: string }) => ({
+            id: c.id,
+            status: "rejected",
+            code: "permission_denied",
+          })),
+        });
+      },
+    ],
+    [
       "a pull that ignores limit",
       "since",
       (s) =>
@@ -114,17 +184,26 @@ describe("conformance", () => {
     [
       "a push that runs replays again",
       "replayed command ids",
-      (s) => async (input, init) => {
-        const req = new Request(input, init);
-        if (!req.url.endsWith("/push")) return s.handle(req);
-        const body = await req.json();
-        const ids = body.commands.map((c: { id: string }) => c.id);
-        for (const c of body.commands) c.id = crypto.randomUUID();
-        const res = await s.handle(new Request(req.url, { ...init, body: JSON.stringify(body) }));
-        if (res.status !== 200) return res;
-        const out = await res.json();
-        out.results.forEach((r: { id: string }, i: number) => (r.id = ids[i]));
-        return Response.json(out);
+      (s) => {
+        const seen = new Set<string>();
+        return async (input, init) => {
+          const req = new Request(input, init);
+          // Writers only: a read-only caller's replay belongs to the write permission check.
+          if (!req.url.endsWith("/push") || req.headers.get("authorization") === "Bearer cat")
+            return s.handle(req);
+          const body = await req.json();
+          const ids = body.commands.map((c: { id: string }) => c.id);
+          // A command id seen before runs again under a fresh one.
+          for (const c of body.commands) {
+            if (seen.has(c.id)) c.id = crypto.randomUUID();
+            else seen.add(c.id);
+          }
+          const res = await s.handle(new Request(req.url, { ...init, body: JSON.stringify(body) }));
+          if (res.status !== 200) return res;
+          const out = await res.json();
+          out.results.forEach((r: { id: string }, i: number) => (r.id = ids[i]));
+          return Response.json(out);
+        };
       },
     ],
     [
