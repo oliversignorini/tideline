@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@12.16.1",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "scripts": {
     "bootstrap": "pnpm install --frozen-lockfile && uv sync --frozen --directory adapters/django",

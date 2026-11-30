@@ -105,7 +105,8 @@ export async function runConformance(
   /** Pushes commands that must all be accepted. */
   const commit = async (scope: string, ...commands: Command[]) =>
     (await (scope === scopeA ? a : b).push(scope, commands)).map(accepted);
-  const epochOf = async (scope: string) => (await a.pull(scope, { limit: 1 })).epoch;
+  const epochOf = async (scope: string) =>
+    (await (scope === scopeA ? a : b).pull(scope, { limit: 1 })).epoch;
   const ids = (refs: RowRef[]) => refs.map((r) => r.id);
 
   async function expectError(res: Response, status: number, code: string) {
@@ -241,7 +242,11 @@ export async function runConformance(
           const page = await a.pull(scopeA, q);
           expect(page.reset, `${what} must reset`);
           expect(page.epoch === epoch, `a reset must hand out the current epoch`);
-          expect(page.seq <= since, `a reset must read from 0`);
+          expect(page.seq > 0 && page.seq <= since, "a reset must read from 0");
+          expect(
+            page.rows.length + page.deleted.length > 0,
+            "a reset page carries the scope's rows",
+          );
         }
         const boot = await a.pull(scopeA, { epoch: "conformance-stale", limit: 1 });
         expect(!boot.reset, "a bootstrap (since 0) never resets");
@@ -254,7 +259,11 @@ export async function runConformance(
         await expectError(await b.pullRaw(scopeA), 403, "scope_forbidden");
         await expectError(await a.pullRaw(scopeB), 403, "scope_forbidden");
         await expectError(await b.pushRaw(scopeA, [create("intruder")]), 403, "scope_forbidden");
-        await expectError(await b.call(`/stream?scope=${scopeA}`), 403, "scope_forbidden");
+        await expectError(
+          await b.call(`/stream?${new URLSearchParams({ scope: scopeA })}`),
+          403,
+          "scope_forbidden",
+        );
         const epoch = await epochOf(scopeA);
         const mine = create("only in A");
         const [r] = await commit(scopeA, mine);
@@ -270,14 +279,16 @@ export async function runConformance(
         for (;;) {
           expect(!ids(page.rows).includes(noteId(mine)), "scope B must not see scope A's rows");
           if (!page.has_more) break;
-          page = await b.pull(scopeB, { since: page.seq, epoch: page.epoch, limit: 2000 });
+          const last = page.seq;
+          page = await b.pull(scopeB, { since: last, epoch: page.epoch, limit: 2000 });
+          expect(page.seq > last, "has_more must mean the next page moves seq");
         }
       },
     ],
     [
       "stream poke",
       async () => {
-        const res = await a.call(`/stream?scope=${scopeA}`);
+        const res = await a.call(`/stream?${new URLSearchParams({ scope: scopeA })}`);
         expect(res.status === 200 && res.body, `stream answered ${res.status}`);
         const events = sse(res.body, streamTimeoutMs);
         try {

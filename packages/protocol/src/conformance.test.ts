@@ -74,6 +74,17 @@ describe("conformance", () => {
         ),
     ],
     [
+      "a reset that drops every row",
+      "epoch reset",
+      (s) =>
+        fetcher(
+          s,
+          editPull((b) => {
+            if (b.reset) Object.assign(b, { seq: 0, rows: [], deleted: [], has_more: false });
+          }),
+        ),
+    ],
+    [
       "a pull that ignores since",
       "since",
       (s) =>

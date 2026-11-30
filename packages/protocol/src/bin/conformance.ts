@@ -16,4 +16,5 @@ const results = await runConformance(base, {
 for (const r of results) console.log(r.ok ? `✓ ${r.name}` : `✗ ${r.name}: ${r.error}`);
 const failed = results.filter((r) => !r.ok).length;
 console.log(failed ? `${failed} of ${results.length} failed` : `all ${results.length} passed`);
-process.exit(failed ? 1 : 0);
+// exitCode, not exit(): piped stdout must flush first.
+process.exitCode = failed ? 1 : 0;

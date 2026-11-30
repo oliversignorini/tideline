@@ -373,7 +373,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       };
       // Nothing a client does (an aborted upload) may crash the process.
       const http = createServer((req, res) => void serve(req, res).catch(() => res.destroy()));
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
+        http.once("error", reject);
         http.listen(port, "127.0.0.1", () => {
           const { port: bound } = http.address() as import("node:net").AddressInfo;
           resolve({
