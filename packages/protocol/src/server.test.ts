@@ -4,8 +4,10 @@ import { randomUUID } from "node:crypto";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { Server } from "node:http";
+
 import type { Command, PullResponse, PushResponse, Receipt, StreamEvent } from "./index";
-import { schema } from "./index";
+import { MAX_PUSH_BYTES, schema } from "./index";
 import { CommandError, createReferenceServer, type ReferenceServer } from "./server";
 
 const ajv = new Ajv2020({ allErrors: true });
@@ -16,8 +18,21 @@ const valid = (def: string, value: unknown) => {
   return value;
 };
 
-// ann reads scopes a and b; bob reads b only.
+// Each http.Server listen() starts, so a test can wait on its events instead of sleeping.
+const httpServers = vi.hoisted(() => [] as Server[]);
+vi.mock("node:http", async (importOriginal) => {
+  const http = await importOriginal<typeof import("node:http")>();
+  const createServer = ((...args: Parameters<typeof http.createServer>) => {
+    const s = http.createServer(...args);
+    httpServers.push(s);
+    return s;
+  }) as typeof http.createServer;
+  return { ...http, createServer };
+});
+
+// ann reads scopes a and b; bob reads b only; ann writes a only.
 const READS: Record<string, string[]> = { ann: ["a", "b"], bob: ["b"] };
+const WRITES: Record<string, string[]> = { ann: ["a"] };
 let runs = 0;
 let server: ReferenceServer;
 
@@ -26,6 +41,7 @@ beforeEach(() => {
   server = createReferenceServer({
     authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
     canRead: (user, scope) => READS[user]?.includes(scope) ?? false,
+    canWrite: (user, scope) => WRITES[user]?.includes(scope) ?? false,
     commands: {
       "notes.create": (tx, args) => {
         runs++;
@@ -449,6 +465,63 @@ describe("push", () => {
     await expectError(await call("ann", "/push", { method: "POST", body }), 413, "batch_too_large");
   });
 
+  it("takes a lone command whose push is exactly 1 MiB, and 413s one byte more", async () => {
+    // The client's command_too_large check measures the same body: the command pushed alone.
+    const lone = (size: number) => {
+      const body = (title: string) =>
+        JSON.stringify({
+          scope: "a",
+          commands: [cmd("notes.create", { id: randomUUID(), title })],
+        });
+      return body("x".repeat(size - Buffer.byteLength(body(""))));
+    };
+    const fits = lone(MAX_PUSH_BYTES);
+    expect(Buffer.byteLength(fits)).toBe(1024 * 1024);
+    const [receipt] = (
+      (await (await call("ann", "/push", { method: "POST", body: fits })).json()) as PushResponse
+    ).results;
+    expect(receipt?.status).toBe("accepted");
+    await expectError(
+      await call("ann", "/push", { method: "POST", body: lone(MAX_PUSH_BYTES + 1) }),
+      413,
+      "batch_too_large",
+    );
+  });
+
+  it("rejects every command with permission_denied when the caller may read but not write", async () => {
+    const first = cmd("notes.create", { id: randomUUID(), title: "mine" });
+    const results = await push("ann", "b", [first, cmd("notes.mine", {})]);
+    expect(results.map((r) => [r.status, r.code])).toEqual([
+      ["rejected", "permission_denied"],
+      ["rejected", "permission_denied"],
+    ]);
+    expect(runs).toBe(0);
+    expect((await pull("ann", { scope: "b" })).seq).toBe(0);
+  });
+
+  it("asks the write hook with the caller and the scope", async () => {
+    const canWrite = vi.fn(() => true);
+    server = createReferenceServer({
+      authenticate: () => "ann",
+      canRead: () => true,
+      canWrite,
+      commands: {},
+    });
+    await rawPush("ann", { scope: "b", commands: [cmd("notes.mine", {})] });
+    expect(canWrite).toHaveBeenCalledWith("ann", "b");
+  });
+
+  it("replays a command's first receipt after write access is gone", async () => {
+    const command = cmd("notes.create", { id: randomUUID(), title: "kept" });
+    const [first] = await push("ann", "a", [command]);
+    WRITES.ann = [];
+    try {
+      expect(await push("ann", "a", [command])).toEqual([first]);
+    } finally {
+      WRITES.ann = ["a"];
+    }
+  });
+
   it("answers 400 to a malformed body", async () => {
     await expectError(
       await call("ann", "/push", { method: "POST", body: "{" }),
@@ -591,6 +664,7 @@ describe("errors", () => {
       canRead: () => {
         throw new Error("database down");
       },
+      canWrite: () => true,
       commands: {},
     });
     await expectError(await call("ann", "/pull?scope=a"), 500, "internal_error");
@@ -656,10 +730,14 @@ describe("listen", () => {
         headers: { "content-length": 1000 },
       });
       req.on("error", () => {});
+      const arrived = new Promise<import("node:http").IncomingMessage>((r) =>
+        httpServers.at(-1)!.once("request", r),
+      );
       req.write("{");
-      await new Promise((r) => setTimeout(r, 50));
+      const incoming = await arrived;
+      const aborted = new Promise((r) => incoming.once("close", r));
       req.destroy();
-      await new Promise((r) => setTimeout(r, 50));
+      await aborted;
       const res = await fetch(`${http.url}/pull?scope=a`, {
         headers: { authorization: "Bearer ann" },
       });
