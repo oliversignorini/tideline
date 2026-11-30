@@ -15,6 +15,7 @@ const server = createDemoServer();
 let vite: ViteDevServer;
 let browser: Browser;
 let origin: string;
+const pageErrors: Error[] = [];
 
 beforeAll(async () => {
   vite = await createServer({
@@ -70,11 +71,12 @@ async function elsewhere(id: string, title: string) {
       }),
     }),
   );
-  expect(res.status).toBe(200);
+  const { results } = (await res.json()) as { results: { status: string }[] };
+  expect(results[0]!.status).toBe("accepted");
 }
 
 async function open(page: Page, requests: string[]) {
-  page.on("pageerror", (error) => console.error(error));
+  page.on("pageerror", (error) => pageErrors.push(error));
   page.on("request", (r) => {
     if (new URL(r.url()).pathname.startsWith("/api/")) requests.push(r.url());
   });
@@ -125,5 +127,6 @@ it("syncs from one tab, shows every change in both, and hands over when it close
   await second.evaluate(() => client.sync());
   await shows(second, "after handover");
   expect(secondRequests.length).toBeGreaterThan(0);
+  expect(pageErrors).toEqual([]);
   await context.close();
 }, 60_000);

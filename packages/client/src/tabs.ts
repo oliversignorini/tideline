@@ -55,14 +55,18 @@ export async function openClient({
   locks?: LockManager;
 }): Promise<Client> {
   let leading = false;
-  // Open the store on disk: a new schema hash clears it, whichever tab sees the hash first.
+  let closed = false;
   let toDisk = true;
   const storage = await openIndexedDbStorage(name);
   const gated: Storage = {
     ...storage,
     write: (ops) => (toDisk ? storage.write(ops) : Promise.resolve()),
   };
-  const base = await openLocalStore({ storage: gated, schemaHash });
+  // One tab at a time checks the schema hash, so a second tab can't clear what the first
+  // already synced under the new hash.
+  const base = await locks.request(`tideline:${name}:open`, () =>
+    openLocalStore({ storage: gated, schemaHash }),
+  );
   const queue = await openOutbox(gated);
   toDisk = false;
 
@@ -74,7 +78,7 @@ export async function openClient({
     if (!batch) {
       batch = [];
       queueMicrotask(() => {
-        channel.postMessage(batch);
+        if (!closed) channel.postMessage(batch);
         batch = undefined;
       });
     }
@@ -83,6 +87,15 @@ export async function openClient({
 
   // A follower's commands the leader hasn't confirmed on disk yet.
   const waiting = new Map<string, { entry: OutboxEntry; settle: (error?: string) => void }>();
+  const settle = (ids: string[], error?: string) => {
+    for (const id of ids) waiting.get(id)?.settle(error);
+    for (const id of ids) waiting.delete(id);
+    if (!error) return;
+    // Never queued anywhere: take it out of this tab's view too.
+    const failed = new Set(ids);
+    void queue.update((q) => q.filter((e) => !failed.has(e.command.id)));
+    commands.rebase();
+  };
 
   const store: LocalStore = {
     ...base,
@@ -124,12 +137,14 @@ export async function openClient({
   };
 
   const commands = openCommands({ store, outbox, appliers });
-  let loop: Sync | undefined;
+  /** Set whenever this tab leads. */
+  let loop: Promise<Sync> | undefined;
+  const syncNow = () => loop?.then((l) => l.sync()) ?? Promise.resolve();
 
   channel.onmessage = ({ data }: MessageEvent<Message[]>) => {
     for (const message of data) {
       if (leading) {
-        if (message.type === "sync") void loop?.sync().catch(() => {});
+        if (message.type === "sync") void syncNow().catch(() => {});
         if (message.type !== "run") continue;
         const held = new Set(queue.all().map((e) => e.command.id));
         const ids = message.entries.map((e) => e.command.id);
@@ -152,12 +167,7 @@ export async function openClient({
         void queue.update(() => [...message.queue, ...own]);
         commands.rebase();
       }
-      if (message.type === "ran") {
-        for (const id of message.ids) {
-          waiting.get(id)?.settle(message.error);
-          waiting.delete(id);
-        }
-      }
+      if (message.type === "ran") settle(message.ids, message.error);
       // A new leader missed what was sent to the old one.
       if (message.type === "leader" && waiting.size)
         post({ type: "run", entries: [...waiting.values()].map((w) => w.entry) });
@@ -176,7 +186,7 @@ export async function openClient({
     waiting.clear();
     post({ type: "leader" });
     post({ type: "outbox", queue: queue.all() });
-    loop = await openSync({
+    loop = openSync({
       url,
       scopes,
       headers,
@@ -187,6 +197,15 @@ export async function openClient({
       fetch,
       network,
     });
+    try {
+      await loop;
+    } catch (error) {
+      // Give the lock up, and stop writing, so another tab can lead.
+      leading = toDisk = false;
+      loop = undefined;
+      console.error(error);
+      throw error;
+    }
   }
 
   const closing = new AbortController();
@@ -197,21 +216,24 @@ export async function openClient({
       await lead();
       await held;
     })
-    .catch(() => {}); // aborted by close() while still waiting
+    .catch(() => {}); // aborted by close() while waiting, or lead() failed (logged)
 
   return {
     store,
     commands,
     sync() {
-      if (leading) return loop?.sync() ?? Promise.resolve();
+      if (leading) return syncNow();
       post({ type: "sync" });
       return Promise.resolve();
     },
     leading: () => leading,
     close() {
+      closed = true;
+      leading = toDisk = false;
+      settle([...waiting.keys()], "The client closed before the syncing tab took the command.");
       closing.abort();
       release();
-      loop?.close();
+      void loop?.then((l) => l.close()).catch(() => {});
       channel.close();
       storage.close();
     },
