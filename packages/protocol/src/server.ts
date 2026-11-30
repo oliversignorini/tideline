@@ -1,0 +1,322 @@
+// The reference server: docs/protocol.md in memory, for the browser core's tests and the conformance suite (D15).
+import { createServer } from "node:http";
+import { Readable, pipeline } from "node:stream";
+
+import { Ajv2020 } from "ajv/dist/2020.js";
+
+import type {
+  Command,
+  ErrorCode,
+  PullQuery,
+  PullResponse,
+  PushRequest,
+  Receipt,
+  RowRef,
+  Scope,
+  StreamEvent,
+} from "./index";
+import { schema } from "./index";
+
+/** Thrown by a command handler to answer `rejected` (or `conflicted`) with the host app's own code. */
+export class CommandError extends Error {
+  constructor(
+    readonly code: string,
+    message?: string,
+    readonly status: "rejected" | "conflicted" = "rejected",
+  ) {
+    super(message);
+  }
+}
+
+/** One command's transaction: reads see its own writes; nothing lands unless the handler returns. */
+export interface Tx {
+  user: string;
+  scope: Scope;
+  get(kind: string, id: string): { version: number; data: Record<string, unknown> } | undefined;
+  put(kind: string, id: string, data: Record<string, unknown>): void;
+  delete(kind: string, id: string): void;
+}
+
+export type CommandHandler = (
+  tx: Tx,
+  args: Record<string, unknown>,
+) => Record<string, unknown> | void;
+
+export interface ReferenceServerOptions {
+  /** The host app's sign-in: the caller, or null for 401. */
+  authenticate(req: Request): string | null;
+  /** The host app's scope hook: may this caller read (and so sync) this scope? */
+  canRead(user: string, scope: Scope): boolean;
+  commands: Record<string, CommandHandler>;
+}
+
+/** What `snapshot` captures and `restore` puts back: one scope's rows, change log and epoch. */
+export interface ScopeSnapshot {
+  epoch: string;
+  log: RowRef[];
+  rows: Map<string, StoredRow>;
+}
+
+interface StoredRow extends RowRef {
+  /** null: a tombstone. */
+  data: Record<string, unknown> | null;
+}
+
+export interface ReferenceServer {
+  handle(req: Request): Promise<Response>;
+  /** Who may see what changed, or the data was replaced: every client of the scope starts over. */
+  bumpEpoch(scope: Scope): void;
+  snapshot(scope: Scope): ScopeSnapshot;
+  /** Put a scope back as it was, epoch included; call `bumpEpoch` too, as a real restore would. */
+  restore(scope: Scope, snapshot: ScopeSnapshot): void;
+  listen(port: number): Promise<{ url: string; close(): Promise<void> }>;
+}
+
+const PING_MS = 30_000;
+const MAX_COMMANDS = 200;
+
+const ajv = new Ajv2020({ allErrors: true });
+ajv.addSchema(schema);
+const validator = (def: string) => ajv.getSchema(`${schema.$id}#/$defs/${def}`)!;
+const isPullQuery = validator("PullQuery");
+const isPushRequest = validator("PushRequest");
+const isScope = validator("Scope");
+
+const key = (kind: string, id: string) => `${kind}:${id}`;
+const fail = (status: number, code: ErrorCode, message: string) =>
+  Response.json({ error: { code, message } }, { status });
+
+export function createReferenceServer(options: ReferenceServerOptions): ReferenceServer {
+  const scopes = new Map<Scope, ScopeSnapshot>();
+  // Outside the snapshot, so a restore never hands out an epoch a client already saw.
+  const epochCounts = new Map<Scope, number>();
+  const receipts = new Map<string, { scope: Scope; receipt: Receipt }>();
+  const streams = new Set<{ scopes: Set<Scope>; send(scope: Scope): void }>();
+
+  const nextEpoch = (scope: Scope) => {
+    const n = (epochCounts.get(scope) ?? 0) + 1;
+    epochCounts.set(scope, n);
+    return `e${n}`;
+  };
+  const state = (scope: Scope) => {
+    let s = scopes.get(scope);
+    if (!s) scopes.set(scope, (s = { epoch: nextEpoch(scope), log: [], rows: new Map() }));
+    return s;
+  };
+  const position = (scope: Scope): StreamEvent => {
+    const s = state(scope);
+    return { scope, seq: s.log.length, epoch: s.epoch };
+  };
+  const moved = (scope: Scope) => {
+    for (const stream of streams) if (stream.scopes.has(scope)) stream.send(scope);
+  };
+
+  function pull(q: PullQuery): PullResponse {
+    const s = state(q.scope);
+    const last = s.log.length;
+    const reset = (q.since ?? 0) > 0 && (q.epoch !== s.epoch || q.since! > last);
+    const since = reset ? 0 : (q.since ?? 0);
+    const page = s.log.slice(since, since + (q.limit ?? 500));
+    const seq = since + page.length;
+    const named = new Set(page.map((e) => key(e.kind, e.id)));
+    const rows: PullResponse["rows"] = [];
+    const deleted: PullResponse["deleted"] = [];
+    for (const k of named) {
+      const { kind, id, version, data } = s.rows.get(k)!;
+      if (data) rows.push({ kind, id, version, data });
+      else deleted.push({ kind, id, version });
+    }
+    return { scope: q.scope, seq, epoch: s.epoch, has_more: seq < last, reset, rows, deleted };
+  }
+
+  function execute(user: string, scope: Scope, c: Command): Receipt {
+    const handler = Object.hasOwn(options.commands, c.name) ? options.commands[c.name] : undefined;
+    if (!handler) return { id: c.id, status: "rejected", code: "unknown_command" };
+    const s = state(scope);
+    const based = (c.base_versions ?? []).map(
+      (ref) => [ref, s.rows.get(key(ref.kind, ref.id))] as const,
+    );
+    if (based.some(([ref, row]) => row?.version !== ref.version)) {
+      const current = based.flatMap(([, row]) =>
+        row ? [{ kind: row.kind, id: row.id, version: row.version }] : [],
+      );
+      return { id: c.id, status: "conflicted", code: "version_conflict", result: { current } };
+    }
+
+    const writes = new Map<string, StoredRow>();
+    const tx: Tx = {
+      user,
+      scope,
+      get(kind, id) {
+        const row = writes.get(key(kind, id)) ?? s.rows.get(key(kind, id));
+        return row?.data ? { version: row.version, data: structuredClone(row.data) } : undefined;
+      },
+      put(kind, id, data) {
+        const version = (s.rows.get(key(kind, id))?.version ?? 0) + 1;
+        writes.set(key(kind, id), { kind, id, version, data: structuredClone(data) });
+      },
+      delete(kind, id) {
+        if (!tx.get(kind, id)) return;
+        writes.set(key(kind, id), {
+          kind,
+          id,
+          version: (s.rows.get(key(kind, id))?.version ?? 0) + 1,
+          data: null,
+        });
+      },
+    };
+    let result: Record<string, unknown> | void;
+    try {
+      result = handler(tx, c.args);
+    } catch (e) {
+      if (!(e instanceof CommandError))
+        return { id: c.id, status: "rejected", code: "internal_error" };
+      return { id: c.id, status: e.status, code: e.code, ...(e.message && { message: e.message }) };
+    }
+    for (const [k, row] of writes) {
+      // A row deleted in the same transaction that created it never existed.
+      if (!row.data && !s.rows.has(k)) continue;
+      s.rows.set(k, row);
+      s.log.push({ kind: row.kind, id: row.id, version: row.version });
+    }
+    if (writes.size) moved(scope);
+    return { id: c.id, status: "accepted", seq: s.log.length, ...(result && { result }) };
+  }
+
+  function run(user: string, scope: Scope, c: Command): Receipt {
+    const seen = receipts.get(c.id);
+    if (seen)
+      return seen.scope === scope
+        ? seen.receipt
+        : { id: c.id, status: "rejected", code: "command_id_in_use" };
+    const receipt = execute(user, scope, c);
+    receipts.set(c.id, { scope, receipt });
+    return receipt;
+  }
+
+  function stream(scopeList: Scope[]): Response {
+    let sub: { scopes: Set<Scope>; send(scope: Scope): void } | undefined;
+    let ping: ReturnType<typeof setInterval> | undefined;
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const write = (text: string) => controller.enqueue(encoder.encode(text));
+        sub = {
+          scopes: new Set(scopeList),
+          send: (scope) => write(`event: seq\ndata: ${JSON.stringify(position(scope))}\n\n`),
+        };
+        streams.add(sub);
+        for (const scope of sub.scopes) sub.send(scope);
+        ping = setInterval(() => write(": ping\n\n"), PING_MS);
+      },
+      cancel() {
+        streams.delete(sub!);
+        clearInterval(ping);
+      },
+    });
+    return new Response(body, {
+      headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
+    });
+  }
+
+  async function route(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const path = `${req.method} ${url.pathname}`;
+    if (!["GET /pull", "POST /push", "GET /stream"].includes(path))
+      return new Response(null, { status: 404 });
+    const user = options.authenticate(req);
+    if (user === null) return fail(401, "unauthenticated", "Sign in first.");
+    const forbidden = () => fail(403, "scope_forbidden", "You can't read this scope.");
+    const invalid = (what: string) => fail(400, "invalid_request", `Malformed ${what}.`);
+
+    if (path === "GET /pull") {
+      const q: Record<string, unknown> = {};
+      for (const [k, v] of url.searchParams)
+        q[k] = (k === "since" || k === "limit") && /^\d+$/.test(v) ? Number(v) : v;
+      if (!isPullQuery(q)) return invalid("pull query");
+      const query = q as unknown as PullQuery;
+      if (!options.canRead(user, query.scope)) return forbidden();
+      return Response.json(pull(query));
+    }
+
+    if (path === "POST /push") {
+      let body: unknown;
+      try {
+        body = await req.json();
+      } catch {
+        return invalid("push body");
+      }
+      const commands = (body as { commands?: unknown })?.commands;
+      if (Array.isArray(commands) && commands.length > MAX_COMMANDS)
+        return fail(413, "batch_too_large", `At most ${MAX_COMMANDS} commands per push.`);
+      if (!isPushRequest(body)) return invalid("push body");
+      const push = body as PushRequest;
+      if (!options.canRead(user, push.scope)) return forbidden();
+      return Response.json({ results: push.commands.map((c) => run(user, push.scope, c)) });
+    }
+
+    const scopeList = url.searchParams.getAll("scope");
+    if (!scopeList.length || !scopeList.every((s) => isScope(s))) return invalid("stream query");
+    if (!scopeList.every((s) => options.canRead(user, s))) return forbidden();
+    return stream(scopeList);
+  }
+
+  const handle = async (req: Request) => {
+    try {
+      return await route(req);
+    } catch {
+      return fail(500, "internal_error", "Something went wrong.");
+    }
+  };
+
+  return {
+    handle,
+    bumpEpoch(scope) {
+      state(scope).epoch = nextEpoch(scope);
+      moved(scope);
+    },
+    snapshot: (scope) => structuredClone(state(scope)),
+    restore(scope, snapshot) {
+      scopes.set(scope, structuredClone(snapshot));
+      moved(scope);
+    },
+    listen(port) {
+      const http = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(req.headers))
+          if (v !== undefined) headers.set(k, String(v));
+        const response = await handle(
+          new Request(`http://${req.headers.host}${req.url}`, {
+            method: req.method,
+            headers,
+            body: chunks.length ? Buffer.concat(chunks) : undefined,
+          }),
+        );
+        response.headers.forEach((v, k) => res.setHeader(k, v));
+        res.writeHead(response.status);
+        if (!response.body) return void res.end();
+        // pipeline cancels the body (and so the stream's subscription) when the client goes away.
+        pipeline(
+          Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
+          res,
+          () => {},
+        );
+      });
+      return new Promise((resolve) => {
+        http.listen(port, "127.0.0.1", () => {
+          const { port: bound } = http.address() as import("node:net").AddressInfo;
+          resolve({
+            url: `http://127.0.0.1:${bound}`,
+            close: () =>
+              new Promise<void>((done) => {
+                http.close(() => done());
+                http.closeAllConnections();
+              }),
+          });
+        });
+      });
+    },
+  };
+}
