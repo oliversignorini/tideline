@@ -16,8 +16,9 @@ export interface ApplierTx {
 }
 
 /** Throws to refuse the command; its writes then show nothing. Re-run on every rebuild, so
- * it must be pure: everything from `tx` and `args` (generate ids before `run`). */
-export type Applier = (tx: ApplierTx, args: Record<string, unknown>) => unknown;
+ * it must be pure: everything from `tx` and `args` (generate ids before `run`). `Args` types
+ * the command for the React bindings; the server still validates what it receives. */
+export type Applier<Args = Record<string, unknown>> = (tx: ApplierTx, args: Args) => unknown;
 
 export interface Commands {
   /** Shows the result at once and queues the command; the promise gives its id once it is
@@ -47,7 +48,8 @@ export function openCommands({
 }: {
   store: LocalStore;
   outbox: Outbox;
-  appliers: Record<string, Applier>;
+  /** Typed appliers are accepted as they are; `never` takes any `Args`. */
+  appliers: Record<string, Applier<never>>;
 }): Commands {
   // shortcut: every rebuild replays the whole live outbox; fine for a few hundred commands,
   // apply incrementally on run if outboxes grow past that.
@@ -90,7 +92,7 @@ export function openCommands({
       try {
         const applier = appliers[command.name];
         if (!applier) throw new Error(`No applier for command "${command.name}".`);
-        applier(tx, structuredClone(command.args));
+        applier(tx, structuredClone(command.args) as never);
       } catch (error) {
         // On a rebuild the server decides: a command that no longer applies shows nothing.
         if (entry === strict) throw error;
