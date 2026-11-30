@@ -203,6 +203,8 @@ stateDiagram-v2
 
 **Sync loop.** Push the queued and sent commands, then pull until `has_more` is false. After every pull the client rebuilds its view: server state, then every `queued` and `sent` command, and every `accepted` one whose `seq` the pull has not reached, re-applied on top, in order.
 
+**Many tabs.** One tab per database syncs and owns the outbox; the others hand it their commands. If its disk write of a handed-over command fails, the command stays in its memory and is still pushed, so the handing tab is told it was taken (its `run` resolves) and keeps showing it: every tab agrees. A tab's own `run` rejects on a failed disk write, but its command stays queued in memory all the same.
+
 ## Conformance
 
 `pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, batch too large (`413 batch_too_large` for a push over 200 commands and for one over 1 MiB), invalid input (`400 invalid_request` for a malformed pull query, push body and stream query), unknown command (a command name the app doesn't have is `rejected` with `unknown_command`, and the rest of its push still runs), limit cap (a pull asking for more than 2000 entries gets at most 2000), stream poke (one event per scope on a two-scope stream). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:

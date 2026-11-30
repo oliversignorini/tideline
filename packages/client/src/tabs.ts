@@ -9,12 +9,13 @@ import { openCommands, type Applier, type Commands } from "./commands";
 import { openOutbox, type Outbox, type OutboxEntry } from "./outbox";
 import { openIndexedDbStorage, type Storage } from "./storage";
 import { openLocalStore, type LocalStore } from "./store";
-import { openSync, type Network, type Sync } from "./sync";
+import { openSync, retryDelay, type Network, type Sync } from "./sync";
 
 export interface Client {
   /** What the app reads. */
   store: LocalStore;
-  /** What the app writes through. In a follower, `run` settles once the leader has it on disk. */
+  /** What the app writes through. In a follower, `run` settles once the leader holds the
+   * command: on disk, or in memory only if its disk write failed (it is still pushed). */
   commands: Commands;
   /** Syncs now in the leader; a follower asks the leader and resolves at once. */
   sync(): Promise<void>;
@@ -27,7 +28,7 @@ type Message =
   // leader → followers
   | { type: "rows"; put?: Row[]; delete?: RowRef[] }
   | { type: "outbox"; queue: readonly OutboxEntry[] }
-  | { type: "ran"; ids: string[]; error?: string }
+  | { type: "ran"; ids: string[] }
   | { type: "leader" }
   // follower → leader
   | { type: "run"; entries: OutboxEntry[] }
@@ -94,11 +95,6 @@ export async function openClient({
   const answer = (ids: string[], error?: string) => {
     for (const id of ids) waiting.get(id)?.settle(error);
     for (const id of ids) waiting.delete(id);
-    if (!error) return;
-    // Never queued anywhere: take it out of this tab's view too.
-    const failed = new Set(ids);
-    void queue.update((q) => q.filter((e) => !failed.has(e.command.id)));
-    commands.rebase();
   };
 
   const store: LocalStore = {
@@ -154,12 +150,12 @@ export async function openClient({
         const ids = message.entries.map((e) => e.command.id);
         // A resend after a handover may repeat a command the leader already has.
         const fresh = message.entries.filter((e) => !have.has(e.command.id));
+        // A failed disk write still leaves the command in memory, pushed like the rest
+        // (Outbox.update), so the follower hears it was taken either way: the tabs agree.
         outbox
           .update((q) => [...q, ...fresh])
-          .then(
-            () => post({ type: "ran", ids }),
-            (error) => post({ type: "ran", ids, error: String(error) }),
-          );
+          .catch((error: unknown) => console.error(error))
+          .then(() => post({ type: "ran", ids }));
         commands.rebase();
         continue;
       }
@@ -171,7 +167,7 @@ export async function openClient({
         void queue.update(() => [...message.queue, ...own]);
         commands.rebase();
       }
-      if (message.type === "ran") answer(message.ids, message.error);
+      if (message.type === "ran") answer(message.ids);
       // A new leader missed what was sent to the old one.
       if (message.type === "leader" && waiting.size)
         post({ type: "run", entries: [...waiting.values()].map((w) => w.entry) });
@@ -183,8 +179,12 @@ export async function openClient({
   async function lead() {
     // Disk holds the old leader's last word, broadcast or not (it closed or crashed mid-tick).
     // Followers' commands sent meanwhile are lost to the channel; they resend on "leader".
+    // close() may come at any await: past one, stop before taking anything over.
     await base.reload();
-    queue = await openOutbox(gated);
+    if (closed) return;
+    const read = await openOutbox(gated);
+    if (closed) return;
+    queue = read;
     leading = toDisk = true;
     const onDisk = new Set(queue.all().map((e) => e.command.id));
     const own = [...waiting.values()].map((w) => w.entry).filter((e) => !onDisk.has(e.command.id));
@@ -212,7 +212,7 @@ export async function openClient({
     try {
       await loop;
     } catch (error) {
-      // Give the lock up, and stop writing, so another tab can lead.
+      // Give the lock up, and stop writing, so another tab can lead (or this one, retrying).
       leading = toDisk = false;
       loop = undefined;
       console.error(error);
@@ -223,12 +223,18 @@ export async function openClient({
   const closing = new AbortController();
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
-  locks
-    .request(`tideline:${name}`, { signal: closing.signal }, async () => {
-      await lead();
-      await held;
-    })
-    .catch(() => {}); // aborted by close() while waiting, or lead() failed (logged)
+  // Aborted by close() while waiting, or lead() failed (logged): ask again after a backoff,
+  // so even a lone tab ends up syncing.
+  const elect = (attempt: number): void =>
+    void locks
+      .request(`tideline:${name}`, { signal: closing.signal }, async () => {
+        await lead();
+        await held;
+      })
+      .catch(() => {
+        if (!closed) setTimeout(() => elect(attempt + 1), retryDelay(attempt));
+      });
+  elect(0);
 
   return {
     store,
