@@ -11,7 +11,10 @@ export {
   discard,
   markSent,
   openOutbox,
+  reject,
   sendable,
   supersede,
 } from "./outbox";
 export type { Outbox, OutboxEntry } from "./outbox";
+export { openSync, SyncError } from "./sync";
+export type { Network, Sync } from "./sync";
