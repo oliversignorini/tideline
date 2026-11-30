@@ -51,8 +51,46 @@ function fakeNetwork() {
 
 type Server = ReturnType<typeof createDemoServer>;
 
+/** A stream the test drives: frames go out with `send`; `drop` ends it and refuses reconnects
+ * until `restore`. */
+function fakeStream() {
+  let up = true;
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const fake = {
+    /** Sent as each connection opens, as a server sends each scope's place. */
+    opening: "",
+    /** Connections the client has cancelled. */
+    cancelled: 0,
+    respond() {
+      if (!up) return new Response(null, { status: 503 });
+      const body = new ReadableStream<Uint8Array>({
+        start: (c) => {
+          controller = c;
+          if (fake.opening) c.enqueue(new TextEncoder().encode(fake.opening));
+        },
+        cancel: () => void fake.cancelled++,
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    },
+    send(frame: string) {
+      controller!.enqueue(new TextEncoder().encode(frame));
+    },
+    drop() {
+      up = false;
+      controller!.error(new Error("dropped"));
+    },
+    restore() {
+      up = true;
+    },
+  };
+  return fake;
+}
+type FakeStream = ReturnType<typeof fakeStream>;
+const seqFrame = (scope: string, seq: number, epoch: string) =>
+  `event: seq\ndata: ${JSON.stringify({ scope, seq, epoch })}\n\n`;
+
 /** The server as `fetch`, failing like a dropped connection while the network is off. */
-function wire(server: Server, net: ReturnType<typeof fakeNetwork>) {
+function wire(server: Server, net: ReturnType<typeof fakeNetwork>, stream?: FakeStream) {
   const requests: string[] = [];
   let failures: Response[] = [];
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -61,6 +99,7 @@ function wire(server: Server, net: ReturnType<typeof fakeNetwork>) {
     const { pathname, search } = new URL(req.url);
     const sent = req.method === "POST" ? (await req.clone().json()).commands.length : undefined;
     requests.push(`${req.method} ${pathname}${search}${sent === undefined ? "" : ` (${sent})`}`);
+    if (stream && pathname === "/stream") return stream.respond();
     const failure = failures.shift();
     return failure ?? server.handle(req);
   };
@@ -103,15 +142,25 @@ async function open({
   net = fakeNetwork(),
   name = freshName(),
   token = "ann",
-}: { server?: Server; net?: ReturnType<typeof fakeNetwork>; name?: string; token?: string } = {}) {
+  live = false,
+  stream,
+}: {
+  server?: Server;
+  net?: ReturnType<typeof fakeNetwork>;
+  name?: string;
+  token?: string;
+  live?: boolean;
+  stream?: FakeStream;
+} = {}) {
   const storage = await openIndexedDbStorage(name);
   const store = await openLocalStore({ storage, schemaHash: "h1" });
   const outbox = await openOutbox(storage);
   const commands = openCommands({ store, outbox, appliers });
-  const w = wire(server, net);
+  const w = wire(server, net, stream);
   const sync = await openSync({
     url: URL_BASE,
     scopes: ["a"],
+    live,
     headers: token ? { authorization: `Bearer ${token}` } : {},
     storage,
     store,
@@ -256,7 +305,7 @@ describe("sync loop", () => {
       url: URL_BASE,
       scopes: ["broken", "a"],
       headers: { authorization: "Bearer ann" },
-      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network },
+      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network, live: false },
     });
     opened.push(sync, storage);
     w.failWith(Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 }));
@@ -354,7 +403,7 @@ describe("sync loop", () => {
       url: URL_BASE,
       scopes: ["bad", "a"],
       headers: { authorization: "Bearer ann" },
-      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network },
+      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network, live: false },
     });
     opened.push(sync, storage);
     w.failWith(
@@ -418,5 +467,183 @@ describe("status", () => {
 
     await c.sync.sync();
     expect(c.sync.status()).toEqual({ online: true, pending: 0, error: undefined });
+  });
+});
+
+describe("live stream", () => {
+  it("brings a change made by client A to client B without B polling", async () => {
+    // Polling runs on setInterval: frozen, so only the stream can tell B.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const server = createDemoServer();
+    const a = await open({ server, live: true });
+    const b = await open({ server, live: true });
+    await vi.waitFor(() => expect(b.requests).toContain("GET /stream?scope=a"));
+    await vi.waitFor(() => expect(b.requests).toContain("GET /pull?scope=a"));
+
+    await a.commands.run("a", "notes.create", { id: "n1", title: "Made on A" });
+    await a.sync.sync();
+    await vi.waitFor(() => expect(b.notes.all().map((r) => r.data.title)).toEqual(["Made on A"]));
+    expect(b.requests.filter((r) => r.startsWith("GET /stream"))).toHaveLength(1);
+    expect(byId(b.notes.all())).toEqual(await serverRows(server));
+  });
+
+  it("pulls only when an event is past its own seq or names another epoch", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    const stream = fakeStream();
+    const c = await open({ server, live: true, stream });
+    await vi.waitFor(() => expect(c.notes.all()).toHaveLength(1));
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    const pulls = () => c.requests.filter((r) => r.startsWith("GET /pull"));
+    const settled = () => new Promise((r) => setTimeout(r, 50));
+
+    stream.send(": ping\n\n");
+    stream.send(seqFrame("a", 1, "e1")); // already there
+    stream.send(seqFrame("other", 9, "e1")); // not a scope it syncs
+    stream.send("event: seq\ndata: {not json\n\n"); // dropped, not fatal
+    await settled();
+    expect(pulls()).toEqual(["GET /pull?scope=a"]);
+
+    await elsewhere(server, "notes.create", { id: "n2", title: "Fix the gate" });
+    stream.send(seqFrame("a", 2, "e1"));
+    await vi.waitFor(() => expect(c.notes.all()).toHaveLength(2));
+    expect(pulls()).toEqual(["GET /pull?scope=a", "GET /pull?scope=a&since=1&epoch=e1"]);
+
+    stream.send(seqFrame("a", 2, "e2"));
+    await vi.waitFor(() => expect(pulls()).toHaveLength(3));
+  });
+
+  it("polls every 30 seconds while the stream is down and stops once it is back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() =>
+      expect([...c.requests].sort()).toEqual(["GET /pull?scope=a", "GET /stream?scope=a"]),
+    );
+    const count = (prefix: string) => c.requests.filter((r) => r.startsWith(prefix)).length;
+
+    // A round finishes on IndexedDB's own (real) timers, so wait for each pull to land.
+    const after = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await new Promise((r) => setImmediate(r));
+    };
+    stream.drop();
+    await after(29_000);
+    expect(count("GET /pull")).toBe(1);
+    expect(count("GET /stream")).toBeGreaterThan(2); // retried with backoff
+    await after(1_000);
+    await vi.waitFor(() => expect(count("GET /pull")).toBe(2));
+    await after(30_000);
+    await vi.waitFor(() => expect(count("GET /pull")).toBe(3));
+
+    stream.opening = seqFrame("a", 0, "e1");
+    stream.restore();
+    await after(30_000); // the longest backoff
+    const streams = count("GET /stream");
+    const pulls = count("GET /pull");
+    for (let i = 0; i < 4; i++) {
+      stream.send(": ping\n\n");
+      await after(30_000);
+    }
+    expect(count("GET /stream")).toBe(streams);
+    expect(count("GET /pull")).toBe(pulls);
+  });
+
+  it("counts a stream that opens and ends at once as down", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    stream.respond = () => new Response("", { headers: { "content-type": "text/event-stream" } });
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /pull?scope=a"));
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await new Promise((r) => setImmediate(r));
+    }
+    await vi.waitFor(() =>
+      expect(c.requests.filter((r) => r.startsWith("GET /pull")).length).toBe(2),
+    );
+  });
+
+  it("reconnects when the stream goes silent, not even a ping, for 45 seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    stream.opening = seqFrame("a", 0, "e1");
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    const streams = () => c.requests.filter((r) => r.startsWith("GET /stream")).length;
+    await vi.advanceTimersByTimeAsync(44_000);
+    expect(streams()).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000); // past 45s, plus the first retry
+    await vi.waitFor(() => expect(streams()).toBe(2));
+  });
+
+  it("reads an event whose CRLF line ending is split across chunks", async () => {
+    const server = createDemoServer();
+    const stream = fakeStream();
+    const c = await open({ server, live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    await vi.waitFor(() => expect(c.requests).toContain("GET /pull?scope=a"));
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    stream.send("event: seq\r");
+    stream.send(`\ndata: ${JSON.stringify({ scope: "a", seq: 1, epoch: "e1" })}\r\n\r\n`);
+    await vi.waitFor(() => expect(c.notes.all()).toHaveLength(1));
+  });
+
+  it("closes the stream when the loop closes", async () => {
+    const stream = fakeStream();
+    const cancelled = vi.fn();
+    const respond = stream.respond;
+    stream.respond = () => {
+      const res = respond();
+      const reader = res.body!.getReader();
+      const body = new ReadableStream<Uint8Array>({
+        pull: async (ctl) => {
+          const { done, value } = await reader.read();
+          if (done) ctl.close();
+          else ctl.enqueue(value);
+        },
+        cancel: cancelled,
+      });
+      return new Response(body, { headers: res.headers });
+    };
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    c.sync.close();
+    await vi.waitFor(() => expect(cancelled).toHaveBeenCalled());
+  });
+
+  it("backs off a stream that sends its opening events and ends, as a proxy cutoff does", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    stream.respond = () =>
+      new Response(seqFrame("a", 0, "e1"), { headers: { "content-type": "text/event-stream" } });
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    for (let i = 0; i < 60; i++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await new Promise((r) => setImmediate(r));
+    }
+    // 1s doubling to 30s, at most half off: no more than 7 connects in a minute.
+    expect(c.requests.filter((r) => r.startsWith("GET /stream")).length).toBeLessThanOrEqual(7);
+  });
+
+  it("closes the stream when the server says sign in again", async () => {
+    const stream = fakeStream();
+    const c = await open({ live: true, stream, token: "" });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "unauthenticated" });
+    await vi.waitFor(() => expect(stream.cancelled).toBe(1));
+  });
+
+  it("stops polling when the server says sign in again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    stream.restore = () => {};
+    stream.respond = () => new Response(null, { status: 503 });
+    const c = await open({ live: true, stream, token: "" });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "unauthenticated" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

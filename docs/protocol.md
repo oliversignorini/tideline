@@ -152,7 +152,7 @@ Every non-accepted receipt has a `code`; `message` is for people. A rejection ne
 
 The client pulls that scope when `seq` is past its own or `epoch` is not its own. Events can be coalesced or dropped: a later event says everything an earlier one did. The server sends a comment line (`: ping`) at least every 30 seconds.
 
-When the stream is down, the client polls each scope (pull every 30 seconds) and retries the stream with backoff.
+When the stream is down, the client polls each scope (pull every 30 seconds) and retries the stream with backoff. Any error opening the stream, a 401 included, counts as down: the next pull's 401 is what stops syncing.
 
 ## Errors
 

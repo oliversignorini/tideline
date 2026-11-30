@@ -1,6 +1,7 @@
 // The sync loop (docs/protocol.md, "The outbox" and "Errors"): per scope, push the queued
 // and sent commands, then pull until caught up, then rebuild the view. Runs on open, when the
-// network comes back, on `sync()`, and again with backoff after a failure.
+// network comes back, on `sync()`, on a stream event past its place, and again with backoff
+// after a failure.
 import {
   MAX_PUSH_BYTES,
   MAX_PUSH_COMMANDS,
@@ -9,6 +10,7 @@ import {
   type PushResponse,
   type RowRef,
   type Scope,
+  type StreamEvent,
 } from "@tideline/protocol";
 
 import type { Commands } from "./commands";
@@ -83,6 +85,57 @@ const cursorKey = (scope: Scope) => `cursor:${scope}`;
 const rowKey = ({ kind, id }: RowRef) => `${kind}/${id}`;
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
+/** How often each scope is pulled while the stream is down (docs/protocol.md, "Stream"). */
+const POLL_MS = 30_000;
+
+/** A stream silent this long is dead: the server pings at least every 30 seconds. */
+const IDLE_MS = 45_000;
+
+/** The `seq` events in a server-sent events body. A malformed one is dropped, not fatal.
+ * Ends when nothing, not even a ping, arrives for IDLE_MS. */
+async function* seqEvents(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): AsyncGenerator<StreamEvent> {
+  const reader = body.getReader();
+  // Abort may not reach a body that is already flowing; cancelling the reader always does.
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", cancel);
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let cr = ""; // a trailing \r waits for the next chunk: it may be half of \r\n
+  try {
+    for (;;) {
+      clearTimeout(idle);
+      idle = setTimeout(cancel, IDLE_MS);
+      const { done, value } = await reader.read();
+      if (done) return;
+      const text = cr + decoder.decode(value, { stream: true });
+      cr = text.endsWith("\r") ? "\r" : "";
+      buffer += text.slice(0, text.length - cr.length).replace(/\r\n?/g, "\n");
+      let end: number;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const lines = buffer.slice(0, end).split("\n");
+        buffer = buffer.slice(end + 2);
+        const field = (name: string) =>
+          lines.filter((l) => l.startsWith(`${name}:`)).map((l) => l.slice(name.length + 1).trim());
+        if (field("event")[0] !== "seq") continue;
+        try {
+          const e = JSON.parse(field("data").join("\n")) as StreamEvent;
+          if (typeof e.scope === "string" && Number.isInteger(e.seq) && typeof e.epoch === "string")
+            yield e;
+        } catch {
+          // Dropped: a later event says everything this one did.
+        }
+      }
+    }
+  } finally {
+    clearTimeout(idle);
+    cancel();
+  }
+}
+
 /** Backoff after `attempt` failures in a row: 1s doubling to 30s, less up to half at random. */
 export const retryDelay = (attempt: number) =>
   Math.min(30_000, 1000 * 2 ** attempt) * (1 - Math.random() / 2);
@@ -97,6 +150,7 @@ export async function openSync({
   commands,
   fetch = (input, init) => globalThis.fetch(input, init),
   network = browserNetwork,
+  live = true,
 }: {
   /** The base URL the adapter's three routes sit under. */
   url: string;
@@ -109,6 +163,8 @@ export async function openSync({
   commands: Commands;
   fetch?: typeof globalThis.fetch;
   network?: Network;
+  /** Listen for other clients' changes: the stream, or polling while it is down. Default true. */
+  live?: boolean;
 }): Promise<Sync> {
   const base = url.replace(/\/$/, "");
   const scopes = new Set(scopeList);
@@ -300,7 +356,10 @@ export async function openSync({
       lastError = error;
       report();
       const code = error instanceof SyncError ? error.code : undefined;
-      if (code === "unauthenticated") signedOut = error as SyncError;
+      if (code === "unauthenticated") {
+        signedOut = error as SyncError;
+        stopListening();
+      }
       // A 400 on pull is a client bug: retrying asks the same thing again. The next sync() tries.
       else if (!closed && code !== "invalid_request")
         timer = setTimeout(kick, retryDelay(attempt++));
@@ -324,13 +383,70 @@ export async function openSync({
       }));
   }
 
+  // The live stream, after keel's use-job-stream.ts: polling covers only the gap while it is
+  // down. Read over fetch, not EventSource, so the host's headers go with it.
+  let stream: AbortController | undefined;
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let streamAttempt = 0;
+
+  function stopListening() {
+    clearTimeout(streamTimer);
+    clearInterval(pollTimer);
+    pollTimer = undefined;
+    stream?.abort();
+  }
+
+  /** Gap detection: an event past this client's place, or in another epoch, means pull. */
+  function poked({ scope, seq, epoch }: StreamEvent) {
+    const cursor = cursors.get(scope);
+    if (scopes.has(scope) && (!cursor || cursor.epoch !== epoch || seq > cursor.seq)) kick();
+  }
+
+  async function listen() {
+    if (closed || stream || signedOut || !scopes.size || !network.online()) return;
+    clearTimeout(streamTimer);
+    const abort = (stream = new AbortController());
+    let steady: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const query = new URLSearchParams([...scopes].map((s) => ["scope", s]));
+      const res = await fetch(`${base}/stream?${query}`, {
+        headers: { ...headers, accept: "text/event-stream" },
+        cache: "no-store",
+        signal: abort.signal,
+      });
+      if (res.ok && res.body) {
+        // Steady only once it outlasts a poll: every connect opens with one event per scope,
+        // so a stream a proxy cuts off soon after would otherwise reconnect at once, forever.
+        steady = setTimeout(() => (streamAttempt = 0), POLL_MS);
+        for await (const event of seqEvents(res.body, abort.signal)) {
+          // Live only once it has said something: a body that opens and ends at once is down.
+          clearInterval(pollTimer);
+          pollTimer = undefined;
+          poked(event);
+        }
+      } else await res.body?.cancel();
+    } catch {
+      // Down: the same as an ended stream.
+    } finally {
+      clearTimeout(steady);
+      if (stream === abort) stream = undefined;
+    }
+    if (closed || signedOut) return;
+    pollTimer ??= setInterval(kick, POLL_MS);
+    streamTimer = setTimeout(() => void listen(), retryDelay(streamAttempt++));
+  }
+
   const kick = () => void sync().catch(() => {});
   const unsubscribe = network.subscribe(() => {
     report();
-    if (network.online()) kick();
+    if (!network.online()) return;
+    kick();
+    if (live) void listen();
   });
   const unsubscribeOutbox = outbox.subscribe(report);
   kick();
+  if (live) void listen();
 
   return {
     sync,
@@ -342,6 +458,7 @@ export async function openSync({
     close() {
       closed = true;
       clearTimeout(timer);
+      stopListening();
       unsubscribe();
       unsubscribeOutbox();
     },
