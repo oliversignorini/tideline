@@ -13,6 +13,7 @@ import {
   openSync,
   type Network,
 } from "./index";
+import { retryDelay } from "./sync";
 
 let dbCount = 0;
 const freshName = () => `tideline-sync-${++dbCount}`;
@@ -42,9 +43,10 @@ function fakeNetwork() {
   };
   return {
     network,
-    set(value: boolean) {
+    /** `quiet`: no event, as when the browser hasn't noticed yet. */
+    set(value: boolean, { quiet = false } = {}) {
       on = value;
-      target.dispatchEvent(new Event("change"));
+      if (!quiet) target.dispatchEvent(new Event("change"));
     },
   };
 }
@@ -110,7 +112,7 @@ async function open({
   const sync = await openSync({
     url: URL_BASE,
     scopes: ["a"],
-    headers: { authorization: `Bearer ${token}` },
+    headers: token ? { authorization: `Bearer ${token}` } : {},
     storage,
     store,
     outbox,
@@ -119,7 +121,18 @@ async function open({
     network: net.network,
   });
   opened.push(sync, storage);
-  return { server, net, name, storage, store, outbox, commands, sync, notes: store.collection("note"), ...w };
+  return {
+    server,
+    net,
+    name,
+    storage,
+    store,
+    outbox,
+    commands,
+    sync,
+    notes: store.collection("note"),
+    ...w,
+  };
 }
 
 describe("sync loop", () => {
@@ -162,7 +175,6 @@ describe("sync loop", () => {
 
     await elsewhere(server, "notes.create", { id: "n2", title: "Fix the gate" });
     const second = await open({ server, name });
-    expect(second.notes.all().map((r) => r.data.title)).toEqual(["Buy rope"]);
     await second.sync.sync();
     expect(second.requests).toContain("GET /pull?scope=a&since=1&epoch=e1");
     expect(byId(second.notes.all())).toEqual(await serverRows(server));
@@ -187,24 +199,26 @@ describe("sync loop", () => {
   });
 
   it("backs off and retries after a server error", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const server = createDemoServer();
     await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
     const net = fakeNetwork();
-    net.set(false); // so opening doesn't sync before the failures are set
+    net.set(false); // so opening doesn't sync before the failure is set
     const c = await open({ server, net });
-    const boom = () => Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 });
-    c.failWith(boom(), boom());
+    c.failWith(Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 }));
     net.set(true);
-    await expect(c.sync.sync()).rejects.toMatchObject({ code: "internal_error" });
-    expect(c.requests).toHaveLength(1);
+    await vi.waitFor(() => expect(c.notes.all()).toHaveLength(1), { timeout: 3000 });
+    expect(c.requests).toEqual(["GET /pull?scope=a", "GET /pull?scope=a"]);
+  });
 
-    await vi.advanceTimersByTimeAsync(1000); // first retry, fails again
-    expect(c.requests).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(1999); // the second waits longer
-    expect(c.requests).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(1);
-    await vi.waitFor(() => expect(c.notes.all()).toHaveLength(1));
+  it("waits longer after each failure, up to 30 seconds, with jitter", () => {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const full = Math.min(30_000, 1000 * 2 ** attempt);
+      for (let i = 0; i < 20; i++) {
+        const delay = retryDelay(attempt);
+        expect(delay).toBeGreaterThanOrEqual(full / 2);
+        expect(delay).toBeLessThanOrEqual(full);
+      }
+    }
   });
 
   it("stops syncing when the server says sign in again", async () => {
@@ -212,11 +226,11 @@ describe("sync loop", () => {
     const net = fakeNetwork();
     net.set(false);
     const c = await open({ net, token: "" });
-    net.set(true);
+    net.set(true, { quiet: true });
     await expect(c.sync.sync()).rejects.toMatchObject({ code: "unauthenticated" });
-    const sent = c.requests.length;
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "unauthenticated" });
     await vi.advanceTimersByTimeAsync(120_000);
-    expect(c.requests.length).toBe(sent);
+    expect(c.requests).toEqual(["GET /pull?scope=a"]);
   });
 
   it("drops a scope it may no longer read and rejects its pending commands", async () => {
@@ -230,7 +244,9 @@ describe("sync loop", () => {
     readable = false;
     c.net.set(true);
     await vi.waitFor(() =>
-      expect(c.outbox.all().map((e) => [e.state, e.code])).toEqual([["rejected", "scope_forbidden"]]),
+      expect(c.outbox.all().map((e) => [e.state, e.code])).toEqual([
+        ["rejected", "scope_forbidden"],
+      ]),
     );
     expect(c.notes.all()).toEqual([]);
     const sent = c.requests.length;

@@ -46,6 +46,17 @@ export function applyReceipts(queue: readonly OutboxEntry[], receipts: Receipt[]
   });
 }
 
+/** Rejects unanswered commands the server will never answer: a 400 or 403 for their push,
+ * or too large to send (docs/protocol.md, "Errors"). */
+export function reject(queue: readonly OutboxEntry[], ids: string[], code: string): OutboxEntry[] {
+  const rejecting = new Set(ids);
+  return queue.map((e) =>
+    rejecting.has(e.command.id) && (e.state === "queued" || e.state === "sent")
+      ? { ...e, state: "rejected", code }
+      : e,
+  );
+}
+
 /** After a pull of `scope` reached `seq`: drop the accepted commands server state now
  * carries. A reset passes Infinity: the fresh copy holds whatever of them survived. */
 export function acknowledge(queue: readonly OutboxEntry[], scope: Scope, seq: number) {

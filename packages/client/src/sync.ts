@@ -1,0 +1,271 @@
+// The sync loop (docs/protocol.md, "The outbox" and "Errors"): per scope, push the queued
+// and sent commands, then pull until caught up, then rebuild the view. Runs on open, when the
+// network comes back, on `sync()`, and again with backoff after a failure.
+import {
+  MAX_PUSH_BYTES,
+  MAX_PUSH_COMMANDS,
+  type ErrorResponse,
+  type PullResponse,
+  type PushResponse,
+  type RowRef,
+  type Scope,
+} from "@tideline/protocol";
+
+import type { Commands } from "./commands";
+import { acknowledge, applyReceipts, markSent, reject, sendable, type Outbox } from "./outbox";
+import type { Storage } from "./storage";
+import type { LocalStore } from "./store";
+
+export interface Network {
+  online(): boolean;
+  /** Calls back when the network may have come or gone. Returns the unsubscribe. */
+  subscribe(onChange: () => void): () => void;
+}
+
+/** The browser's: `navigator.onLine` and the window's `online` and `offline` events. */
+const browserNetwork: Network = {
+  online: () => globalThis.navigator?.onLine ?? true,
+  subscribe(onChange) {
+    for (const type of ["online", "offline"]) globalThis.addEventListener?.(type, onChange);
+    return () => {
+      for (const type of ["online", "offline"]) globalThis.removeEventListener?.(type, onChange);
+    };
+  },
+};
+
+/** A request that failed as a whole: `code` from the error body, or `network` when none came back. */
+export class SyncError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message?: string) {
+    super(message ?? code);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface Sync {
+  /** Pushes, then pulls every scope until caught up. Offline it does nothing. Rejects with a
+   * SyncError if a round fails; a retry is already scheduled unless it was a 401. */
+  sync(): Promise<void>;
+  /** Stops listening and retrying. */
+  close(): void;
+}
+
+/** Where a scope is: send `seq` and `epoch` back. `rows` are the rows it holds, so a reset
+ * or a 403 can drop them. */
+interface Cursor {
+  seq: number;
+  epoch: string;
+  rows: RowRef[];
+}
+
+const cursorKey = (scope: Scope) => `cursor:${scope}`;
+const rowKey = ({ kind, id }: RowRef) => `${kind}/${id}`;
+const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** Backoff after `attempt` failures in a row: 1s doubling to 30s, less up to half at random. */
+export const retryDelay = (attempt: number) =>
+  Math.min(30_000, 1000 * 2 ** attempt) * (1 - Math.random() / 2);
+
+export async function openSync({
+  url,
+  scopes: scopeList,
+  headers = {},
+  storage,
+  store,
+  outbox,
+  commands,
+  fetch = (input, init) => globalThis.fetch(input, init),
+  network = browserNetwork,
+}: {
+  /** The base URL the adapter's three routes sit under. */
+  url: string;
+  scopes: Scope[];
+  /** Sent with every request, for the host app's own authentication. */
+  headers?: Record<string, string>;
+  storage: Storage;
+  store: LocalStore;
+  outbox: Outbox;
+  commands: Commands;
+  fetch?: typeof globalThis.fetch;
+  network?: Network;
+}): Promise<Sync> {
+  const base = url.replace(/\/$/, "");
+  const scopes = new Set(scopeList);
+  const cursors = new Map<Scope, Cursor>();
+  for (const scope of scopes) {
+    const cursor = await storage.get<Cursor>("meta", cursorKey(scope));
+    if (cursor) cursors.set(scope, cursor);
+  }
+
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetch(`${base}${path}`, { ...init, headers: { ...headers, ...init.headers } });
+    } catch (error) {
+      throw new SyncError(0, "network", String(error));
+    }
+    if (res.ok) return (await res.json()) as T;
+    const body = (await res.json().catch(() => undefined)) as ErrorResponse | undefined;
+    // A failure without the error body is retried like a 500.
+    throw new SyncError(res.status, body?.error?.code ?? "internal_error", body?.error?.message);
+  }
+
+  const settle = async (transition: Parameters<Outbox["update"]>[0]) => {
+    await outbox.update(transition);
+    commands.rebase();
+  };
+
+  async function push(scope: Scope) {
+    const empty = bytes({ scope, commands: [] });
+    let pending = sendable(outbox.all()).filter((e) => e.scope === scope);
+    // Too large even alone: splitting can't help, so it is never sent.
+    const tooLarge = pending.filter((e) => empty + bytes(e.command) > MAX_PUSH_BYTES);
+    if (tooLarge.length) {
+      const ids = tooLarge.map((e) => e.command.id);
+      await settle((q) => reject(q, ids, "command_too_large"));
+      pending = pending.filter((e) => !tooLarge.includes(e));
+    }
+    let limit = MAX_PUSH_COMMANDS;
+    while (pending.length) {
+      let size = empty;
+      let n = 0;
+      while (n < Math.min(limit, pending.length)) {
+        size += bytes(pending[n]!.command) + (n ? 1 : 0);
+        if (n && size > MAX_PUSH_BYTES) break;
+        n++;
+      }
+      const batch = pending.slice(0, n);
+      const ids = batch.map((e) => e.command.id);
+      await outbox.update((q) => markSent(q, ids));
+      try {
+        const { results } = await request<PushResponse>("/push", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope, commands: batch.map((e) => e.command) }),
+        });
+        await settle((q) => applyReceipts(q, results));
+      } catch (error) {
+        const code = error instanceof SyncError ? error.code : undefined;
+        if (code === "batch_too_large" && n > 1) {
+          limit = Math.ceil(n / 2);
+          continue;
+        }
+        if (code === "batch_too_large") await settle((q) => reject(q, ids, "command_too_large"));
+        else if (code === "invalid_request") await settle((q) => reject(q, ids, code));
+        else throw error;
+      }
+      pending = pending.slice(n);
+    }
+  }
+
+  async function pull(scope: Scope) {
+    for (;;) {
+      const cursor = cursors.get(scope);
+      const query = new URLSearchParams({ scope });
+      if (cursor) {
+        query.set("since", String(cursor.seq));
+        query.set("epoch", cursor.epoch);
+      }
+      const page = await request<PullResponse>(`/pull?${query}`);
+
+      // On a reset the rows held before go, except those this page brings back.
+      const held = new Map(page.reset ? [] : (cursor?.rows ?? []).map((r) => [rowKey(r), r]));
+      const put = new Set(page.rows.map(rowKey));
+      const dropped = page.reset ? (cursor?.rows ?? []).filter((r) => !put.has(rowKey(r))) : [];
+      for (const { kind, id, version } of page.rows)
+        held.set(`${kind}/${id}`, { kind, id, version });
+      for (const r of page.deleted) held.delete(rowKey(r));
+      // shortcut: the held list is rewritten on every page; key it per row if scopes grow past
+      // a few thousand rows.
+      const next: Cursor = { seq: page.seq, epoch: page.epoch, rows: [...held.values()] };
+
+      // Rows before the cursor: a crash between the two writes only pulls the page again.
+      await store.write({ put: page.rows, delete: [...page.deleted, ...dropped] });
+      await storage.write([{ type: "put", store: "meta", key: cursorKey(scope), value: next }]);
+      cursors.set(scope, next);
+      await settle((q) => acknowledge(q, scope, page.reset ? Infinity : page.seq));
+      if (!page.has_more) return;
+    }
+  }
+
+  /** 403: the caller may no longer read the scope. Drop it, and say what did not sync. */
+  async function forbid(scope: Scope) {
+    scopes.delete(scope);
+    await store.write({ delete: cursors.get(scope)?.rows ?? [] });
+    cursors.delete(scope);
+    await storage.write([{ type: "delete", store: "meta", key: cursorKey(scope) }]);
+    await settle((q) =>
+      reject(
+        q,
+        sendable(q).flatMap((e) => (e.scope === scope ? [e.command.id] : [])),
+        "scope_forbidden",
+      ),
+    );
+  }
+
+  async function round() {
+    for (const scope of [...scopes]) {
+      try {
+        await push(scope);
+        await pull(scope);
+      } catch (error) {
+        if (error instanceof SyncError && error.code === "scope_forbidden") await forbid(scope);
+        else throw error;
+      }
+    }
+  }
+
+  let running: Promise<void> | undefined;
+  let next: Promise<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let attempt = 0;
+  let signedOut: SyncError | undefined;
+  let closed = false;
+
+  async function start() {
+    clearTimeout(timer);
+    try {
+      await round();
+      attempt = 0;
+    } catch (error) {
+      if (error instanceof SyncError && error.code === "unauthenticated") signedOut = error;
+      else if (!closed) timer = setTimeout(kick, retryDelay(attempt++));
+      throw error;
+    } finally {
+      running = undefined;
+    }
+  }
+
+  function sync(): Promise<void> {
+    // 401: nothing syncs until the host app signs in again and opens a new loop.
+    if (signedOut) return Promise.reject(signedOut);
+    if (closed || !network.online()) return Promise.resolve();
+    if (!running) return (running = start());
+    // One round at a time; calls during a round share the one after it.
+    return (next ??= running
+      .catch(() => {})
+      .then(() => {
+        next = undefined;
+        return sync();
+      }));
+  }
+
+  const kick = () => void sync().catch(() => {});
+  const unsubscribe = network.subscribe(() => {
+    if (!network.online()) return;
+    attempt = 0;
+    kick();
+  });
+  kick();
+
+  return {
+    sync,
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      unsubscribe();
+    },
+  };
+}
