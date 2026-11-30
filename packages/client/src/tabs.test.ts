@@ -48,10 +48,8 @@ beforeAll(async () => {
   });
   await vite.listen();
   origin = `http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
-  // An installed Chrome (CI runners) or Edge (Windows); no Playwright browser download.
-  browser = await chromium
-    .launch({ channel: "chrome" })
-    .catch(() => chromium.launch({ channel: "msedge" }));
+  // Playwright's own Chromium, downloaded by `pnpm bootstrap`.
+  browser = await chromium.launch();
 }, 60_000);
 
 afterAll(async () => {
@@ -127,6 +125,32 @@ it("syncs from one tab, shows every change in both, and hands over when it close
   await second.evaluate(() => client.sync());
   await shows(second, "after handover");
   expect(secondRequests.length).toBeGreaterThan(0);
+  expect(pageErrors).toEqual([]);
+  await context.close();
+}, 60_000);
+
+it("loses no command when the leader closes before its followers hear of it", async () => {
+  const context = await browser.newContext();
+  const [first, second] = [await context.newPage(), await context.newPage()];
+  await open(first, []);
+  await first.waitForFunction(() => client.leading());
+  await open(second, []);
+
+  // Offline, so the leader's command stays in its outbox; it closes in the same tick,
+  // before its message to the follower goes out.
+  await first.route("**/api/**", (route) => route.abort());
+  await first.evaluate(() => {
+    void client.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "last word" });
+    client.close();
+  });
+  // The follower's own command, sent while nobody leads.
+  await second.evaluate(() =>
+    client.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "in between" }),
+  );
+
+  await second.waitForFunction(() => client.leading());
+  await second.evaluate(() => client.sync());
+  await Promise.all([shows(second, "last word"), shows(second, "in between")]);
   expect(pageErrors).toEqual([]);
   await context.close();
 }, 60_000);
