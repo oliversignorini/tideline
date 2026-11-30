@@ -1,0 +1,13 @@
+dist/
+node_modules/
+coverage/
+pnpm-lock.yaml
+
+# Python package: ruff format owns it
+adapters/django/
+
+# Local agent settings, not tracked
+.claude/
+
+# Synced from dotfiles (sync-standards.sh): reformatting here drifts from the source
+.github/workflows/

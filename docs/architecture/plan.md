@@ -8,6 +8,7 @@ Read `decisions.md` first. Each issue is one session and one PR into `beta`.
 2. **#5 Write the protocol.** `docs/protocol.md` on one page plus TypeScript types and JSON Schemas in `packages/protocol`: `pull`, `push`, `stream`, command and change shapes, the outbox states, errors, epoch and reset rules (D6 to D12). Take the shapes from sireline's sync and commands apps. Done when: every example in the doc validates against the schemas in a test. Blocked by: 1
 3. **#6 Reference server.** An in-memory TypeScript server implementing the protocol, with scopes, versions, tombstones, epochs and idempotent commands, startable on a port. Done when: its unit tests cover each rule in `protocol.md`. Blocked by: 2
 4. **#7 Conformance suite.** A black-box runner, `pnpm conformance <base-url>`, that needs only a demo "notes" resource and two users: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, stream poke. Done when: it passes against the reference server and fails when one rule is deliberately broken. Blocked by: 3
+
 - **Checkpoint M1 (#8).** Ollie reads `docs/protocol.md` and sees the conformance run pass.
 
 ## M2. Browser core
@@ -20,6 +21,7 @@ Read `decisions.md` first. Each issue is one session and one PR into `beta`.
 10. **#14 Many tabs.** One syncing tab through Web Locks, the rest following over BroadcastChannel, with takeover when the leader closes. Done when: a browser test with two tabs shows one network connection and both tabs updating. Blocked by: 8
 11. **#15 React bindings.** Provider, a read hook on `useSyncExternalStore`, a command hook, a sync-status hook (online, pending count, last error). Done when: component tests pass and the hooks are typed from the command and collection definitions. Blocked by: 7, 8
 12. **#16 Demo app.** A small notes app in `demo/` using the bindings, pointed at any base URL. Done when: two browser windows on the reference server show each other's edits, and edits made offline arrive after reconnecting. Blocked by: 9, 10, 11
+
 - **Checkpoint M2 (#17).** Ollie uses the demo in two windows, pulls the network, edits, and reconnects.
 
 ## M3. Two real backends
@@ -31,6 +33,7 @@ Read `decisions.md` first. Each issue is one session and one PR into `beta`.
 17. **#22 Drizzle adapter: commands, push and stream.** Command registry, receipts using skiff's transactional idempotency claim, and the stream route. Done when: the full conformance suite passes against the Next demo. Blocked by: 16
 18. **#23 One demo, both backends, in CI.** Run the M2 demo and a browser test (two windows, offline edits) against the Django and the Next demo projects on every PR. Done when: CI shows both runs green. Blocked by: 12, 15, 17
 19. **#24 Install guides.** "Add tideline to a keel app" and "Add tideline to a skiff app": steps, the hooks to fill, the one screen to convert first. Done when: a fresh agent session follows each guide on a scratch copy of the template and the demo resource syncs. Blocked by: 18
+
 - **Checkpoint M3 (#25).** Ollie runs the same demo against Django and against Next, and decides the pilot product and how apps install tideline.
 
 ## M4. The other stacks
@@ -39,4 +42,5 @@ Read `decisions.md` first. Each issue is one session and one PR into `beta`.
 21. **#27 Laravel adapter.** Migrations, a `recordChange` helper, routes, policy hooks. Done when: the conformance suite passes against a Laravel demo. Blocked by: Checkpoint M3
 22. **#28 Vue bindings.** The same four pieces as the React bindings, as composables. Done when: the demo's Vue twin passes the same browser test. Blocked by: Checkpoint M3
 23. **#29 SQLite storage driver for Expo.** A second driver behind the storage interface, so sireline's phone app can move onto tideline. Done when: the local store and outbox tests pass on the SQLite driver. Blocked by: Checkpoint M3
+
 - **Checkpoint M4 (#30).** Ollie picks which products adopt it next.
