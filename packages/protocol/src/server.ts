@@ -15,11 +15,7 @@ import type {
   Scope,
   StreamEvent,
 } from "./index";
-import {
-  MAX_PUSH_BYTES as MAX_BODY_BYTES,
-  MAX_PUSH_COMMANDS as MAX_COMMANDS,
-  schema,
-} from "./index";
+import { MAX_PUSH_BYTES, MAX_PUSH_COMMANDS, schema } from "./index";
 
 /** Thrown by a command handler to answer `rejected` (or `conflicted`) with the host app's own code. */
 export class CommandError extends Error {
@@ -157,8 +153,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     return { scope: q.scope, seq, epoch: s.epoch, has_more: seq < last, reset, rows, deleted };
   }
 
-  function execute(user: string, scope: Scope, c: Command, writable: boolean): Receipt {
-    if (!writable) return { id: c.id, status: "rejected", code: "permission_denied" };
+  function execute(user: string, scope: Scope, c: Command): Receipt {
     const handler = Object.hasOwn(options.commands, c.name) ? options.commands[c.name] : undefined;
     if (!handler) return { id: c.id, status: "rejected", code: "unknown_command" };
     const s = state(scope);
@@ -217,9 +212,11 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       if (seen)
         return other === scope ? seen : { id: c.id, status: "rejected", code: "command_id_in_use" };
     }
+    // Not stored: nothing ran, so the same command may run once the caller can write.
+    if (!writable) return { id: c.id, status: "rejected", code: "permission_denied" };
     const s = state(scope);
     const last = s.log.length;
-    const receipt = execute(user, scope, c, writable);
+    const receipt = execute(user, scope, c);
     // Stored with the commit, before anyone is told: a command that committed always replays.
     s.receipts.set(c.id, receipt);
     if (s.log.length > last) moved(scope);
@@ -286,7 +283,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     if (path === "POST /push") {
       const text = await readBody(req);
       if (text === null)
-        return fail(413, "batch_too_large", `At most ${MAX_BODY_BYTES} bytes per push.`);
+        return fail(413, "batch_too_large", `At most ${MAX_PUSH_BYTES} bytes per push.`);
       let body: unknown;
       try {
         body = JSON.parse(text);
@@ -294,8 +291,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
         return invalid("push body");
       }
       const commands = (body as { commands?: unknown })?.commands;
-      if (Array.isArray(commands) && commands.length > MAX_COMMANDS)
-        return fail(413, "batch_too_large", `At most ${MAX_COMMANDS} commands per push.`);
+      if (Array.isArray(commands) && commands.length > MAX_PUSH_COMMANDS)
+        return fail(413, "batch_too_large", `At most ${MAX_PUSH_COMMANDS} commands per push.`);
       if (!isPushRequest(body)) return invalid("push body");
       const push = body as PushRequest;
       if (!options.canRead(user, push.scope)) return forbidden();
@@ -311,14 +308,14 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     return stream(scopeList);
   }
 
-  /** The body as text, or null once it passes MAX_BODY_BYTES: the rest is never read. */
+  /** The body as text, or null once it passes MAX_PUSH_BYTES: the rest is never read. */
   async function readBody(req: Request): Promise<string | null> {
-    if (Number(req.headers.get("content-length")) > MAX_BODY_BYTES) return null;
+    if (Number(req.headers.get("content-length")) > MAX_PUSH_BYTES) return null;
     const chunks: Uint8Array[] = [];
     let size = 0;
     const reader = req.body?.getReader();
     for (let r = await reader?.read(); r && !r.done; r = await reader!.read()) {
-      if ((size += r.value.byteLength) > MAX_BODY_BYTES) return null;
+      if ((size += r.value.byteLength) > MAX_PUSH_BYTES) return null;
       chunks.push(r.value);
     }
     return Buffer.concat(chunks).toString("utf8");
@@ -355,9 +352,9 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
           let size = 0;
           req.on("data", (chunk: Buffer) => {
             // Past the limit the rest is read and dropped, so the 413 reaches the client.
-            if (size > MAX_BODY_BYTES) return;
+            if (size > MAX_PUSH_BYTES) return;
             chunks.push(chunk);
-            if ((size += chunk.length) > MAX_BODY_BYTES) resolve(Buffer.concat(chunks));
+            if ((size += chunk.length) > MAX_PUSH_BYTES) resolve(Buffer.concat(chunks));
           });
           req.on("end", () => resolve(chunks.length ? Buffer.concat(chunks) : undefined));
           req.on("close", () => reject(new Error("request aborted")));
