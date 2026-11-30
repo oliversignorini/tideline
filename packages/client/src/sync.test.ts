@@ -56,10 +56,17 @@ type Server = ReturnType<typeof createDemoServer>;
 function fakeStream() {
   let up = true;
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
-  return {
+  const fake = {
+    /** Sent as each connection opens, as a server sends each scope's place. */
+    opening: "",
     respond() {
       if (!up) return new Response(null, { status: 503 });
-      const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) });
+      const body = new ReadableStream<Uint8Array>({
+        start: (c) => {
+          controller = c;
+          if (fake.opening) c.enqueue(new TextEncoder().encode(fake.opening));
+        },
+      });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     },
     send(frame: string) {
@@ -73,6 +80,7 @@ function fakeStream() {
       up = true;
     },
   };
+  return fake;
 }
 type FakeStream = ReturnType<typeof fakeStream>;
 const seqFrame = (scope: string, seq: number, epoch: string) =>
@@ -500,13 +508,57 @@ describe("live stream", () => {
     await after(30_000);
     await vi.waitFor(() => expect(count("GET /pull")).toBe(3));
 
+    stream.opening = seqFrame("a", 0, "e1");
     stream.restore();
     await after(30_000); // the longest backoff
     const streams = count("GET /stream");
     const pulls = count("GET /pull");
-    await after(120_000);
+    for (let i = 0; i < 4; i++) {
+      stream.send(": ping\n\n");
+      await after(30_000);
+    }
     expect(count("GET /stream")).toBe(streams);
     expect(count("GET /pull")).toBe(pulls);
+  });
+
+  it("counts a stream that opens and ends at once as down", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    stream.respond = () => new Response("", { headers: { "content-type": "text/event-stream" } });
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /pull?scope=a"));
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await new Promise((r) => setImmediate(r));
+    }
+    await vi.waitFor(() =>
+      expect(c.requests.filter((r) => r.startsWith("GET /pull")).length).toBe(2),
+    );
+  });
+
+  it("reconnects when the stream goes silent, not even a ping, for 45 seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    stream.opening = seqFrame("a", 0, "e1");
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    const streams = () => c.requests.filter((r) => r.startsWith("GET /stream")).length;
+    await vi.advanceTimersByTimeAsync(44_000);
+    expect(streams()).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000); // past 45s, plus the first retry
+    await vi.waitFor(() => expect(streams()).toBe(2));
+  });
+
+  it("reads an event whose CRLF line ending is split across chunks", async () => {
+    const server = createDemoServer();
+    const stream = fakeStream();
+    const c = await open({ server, live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    await vi.waitFor(() => expect(c.requests).toContain("GET /pull?scope=a"));
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    stream.send("event: seq\r");
+    stream.send(`\ndata: ${JSON.stringify({ scope: "a", seq: 1, epoch: "e1" })}\r\n\r\n`);
+    await vi.waitFor(() => expect(c.notes.all()).toHaveLength(1));
   });
 
   it("closes the stream when the loop closes", async () => {
