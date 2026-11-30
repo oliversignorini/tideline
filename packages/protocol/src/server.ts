@@ -67,8 +67,11 @@ export interface ReferenceServer {
   /** Who may see what changed, or the data was replaced: every client of the scope starts over. */
   bumpEpoch(scope: Scope): void;
   snapshot(scope: Scope): ScopeSnapshot;
-  /** Put a scope back as it was, epoch included; call `bumpEpoch` too, as a real restore would. */
-  restore(scope: Scope, snapshot: ScopeSnapshot): void;
+  /**
+   * Put a scope back as it was, under a new epoch, as protocol.md says a restore must.
+   * `keepEpoch` keeps the snapshot's epoch, only to test the `since` past last `seq` reset.
+   */
+  restore(scope: Scope, snapshot: ScopeSnapshot, options?: { keepEpoch?: boolean }): void;
   listen(port: number): Promise<{ url: string; close(): Promise<void> }>;
 }
 
@@ -278,8 +281,10 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       moved(scope);
     },
     snapshot: (scope) => structuredClone(state(scope)),
-    restore(scope, snapshot) {
-      scopes.set(scope, structuredClone(snapshot));
+    restore(scope, snapshot, { keepEpoch = false } = {}) {
+      const restored = structuredClone(snapshot);
+      if (!keepEpoch) restored.epoch = nextEpoch(scope);
+      scopes.set(scope, restored);
       moved(scope);
     },
     listen(port) {
