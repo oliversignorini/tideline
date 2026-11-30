@@ -47,7 +47,7 @@ jobs:
       # Python: every uv project, at the root or nested (adapters/django/uv.lock).
       - if: hashFiles('**/uv.lock') != ''
         run: |
-          for lock in $(git ls-files '*uv.lock'); do
+          for lock in $(git ls-files 'uv.lock' '*/uv.lock'); do
             (
               cd "$(dirname "$lock")"
               uv sync --frozen
