@@ -313,7 +313,10 @@ export async function openSync({
       attempt = 0;
     } catch (error) {
       const code = error instanceof SyncError ? error.code : undefined;
-      if (code === "unauthenticated") signedOut = error as SyncError;
+      if (code === "unauthenticated") {
+        signedOut = error as SyncError;
+        stopListening();
+      }
       // A 400 on pull is a client bug: retrying asks the same thing again. The next sync() tries.
       else if (!closed && code !== "invalid_request")
         timer = setTimeout(kick, retryDelay(attempt++));
@@ -344,6 +347,13 @@ export async function openSync({
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let streamAttempt = 0;
 
+  function stopListening() {
+    clearTimeout(streamTimer);
+    clearInterval(pollTimer);
+    pollTimer = undefined;
+    stream?.abort();
+  }
+
   /** Gap detection: an event past this client's place, or in another epoch, means pull. */
   function poked({ scope, seq, epoch }: StreamEvent) {
     const cursor = cursors.get(scope);
@@ -351,9 +361,10 @@ export async function openSync({
   }
 
   async function listen() {
-    if (closed || stream || signedOut || !scopes.size) return;
+    if (closed || stream || signedOut || !scopes.size || !network.online()) return;
     clearTimeout(streamTimer);
     const abort = (stream = new AbortController());
+    let steady: ReturnType<typeof setTimeout> | undefined;
     try {
       const query = new URLSearchParams([...scopes].map((s) => ["scope", s]));
       const res = await fetch(`${base}/stream?${query}`, {
@@ -362,9 +373,11 @@ export async function openSync({
         signal: abort.signal,
       });
       if (res.ok && res.body) {
+        // Steady only once it outlasts a poll: every connect opens with one event per scope,
+        // so a stream a proxy cuts off soon after would otherwise reconnect at once, forever.
+        steady = setTimeout(() => (streamAttempt = 0), POLL_MS);
         for await (const event of seqEvents(res.body, abort.signal)) {
           // Live only once it has said something: a body that opens and ends at once is down.
-          streamAttempt = 0;
           clearInterval(pollTimer);
           pollTimer = undefined;
           poked(event);
@@ -373,9 +386,10 @@ export async function openSync({
     } catch {
       // Down: the same as an ended stream.
     } finally {
+      clearTimeout(steady);
       if (stream === abort) stream = undefined;
     }
-    if (closed) return;
+    if (closed || signedOut) return;
     pollTimer ??= setInterval(kick, POLL_MS);
     streamTimer = setTimeout(() => void listen(), retryDelay(streamAttempt++));
   }
@@ -394,9 +408,7 @@ export async function openSync({
     close() {
       closed = true;
       clearTimeout(timer);
-      clearTimeout(streamTimer);
-      clearInterval(pollTimer);
-      stream?.abort();
+      stopListening();
       unsubscribe();
     },
   };
