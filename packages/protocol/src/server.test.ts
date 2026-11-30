@@ -1,0 +1,491 @@
+// One test per rule in docs/protocol.md, against the reference server's fetch handler.
+import { randomUUID } from "node:crypto";
+
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Command, PullResponse, PushResponse, Receipt, StreamEvent } from "./index";
+import { schema } from "./index";
+import { CommandError, createReferenceServer, type ReferenceServer } from "./server";
+
+const ajv = new Ajv2020({ allErrors: true });
+ajv.addSchema(schema);
+const valid = (def: string, value: unknown) => {
+  const check = ajv.getSchema(`${schema.$id}#/$defs/${def}`)!;
+  if (!check(value)) throw new Error(`${def}: ${JSON.stringify(check.errors)}`);
+  return value;
+};
+
+// ann reads scopes a and b; bob reads b only.
+const READS: Record<string, string[]> = { ann: ["a", "b"], bob: ["b"] };
+let runs = 0;
+let server: ReferenceServer;
+
+beforeEach(() => {
+  runs = 0;
+  server = createReferenceServer({
+    authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
+    canRead: (user, scope) => READS[user]?.includes(scope) ?? false,
+    commands: {
+      "notes.create": (tx, args) => {
+        runs++;
+        if (typeof args.title !== "string") throw new CommandError("invalid_args", "No title.");
+        tx.put("note", args.id as string, { title: args.title });
+        return { id: args.id };
+      },
+      "notes.rename": (tx, args) => {
+        const note = tx.get("note", args.id as string);
+        if (!note) throw new CommandError("not_found");
+        tx.put("note", args.id as string, { ...note.data, title: args.title });
+      },
+      "notes.delete": (tx, args) => tx.delete("note", args.id as string),
+      "notes.boom": (tx, args) => {
+        tx.put("note", args.id as string, { title: "half" });
+        throw new Error("boom");
+      },
+      "notes.mine": (tx) => {
+        if (tx.user !== "ann") throw new CommandError("permission_denied");
+      },
+    },
+  });
+});
+
+const call = (user: string | null, path: string, init: RequestInit = {}) =>
+  server.handle(
+    new Request(`http://test${path}`, {
+      ...init,
+      headers: user ? { authorization: `Bearer ${user}` } : {},
+    }),
+  );
+
+async function pull(user: string, query: Record<string, string | number>) {
+  const qs = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
+  const res = await call(user, `/pull?${qs}`);
+  expect(res.status).toBe(200);
+  return valid("PullResponse", await res.json()) as PullResponse;
+}
+
+const rawPush = (user: string | null, body: unknown) =>
+  call(user, "/push", { method: "POST", body: JSON.stringify(body) });
+
+async function push(user: string, scope: string, commands: Command[]) {
+  const res = await rawPush(user, { scope, commands });
+  expect(res.status).toBe(200);
+  return (valid("PushResponse", await res.json()) as PushResponse).results;
+}
+
+const cmd = (name: string, args: Record<string, unknown>, extra: Partial<Command> = {}) => ({
+  id: randomUUID(),
+  name,
+  args,
+  ...extra,
+});
+
+async function create(scope: string, title = "Buy rope", user = "ann") {
+  const id = randomUUID();
+  const [receipt] = await push(user, scope, [cmd("notes.create", { id, title })]);
+  expect(receipt?.status).toBe("accepted");
+  return id;
+}
+
+async function expectError(res: Response, status: number, code: string) {
+  expect(res.status).toBe(status);
+  expect((valid("ErrorResponse", await res.json()) as { error: { code: string } }).error.code).toBe(
+    code,
+  );
+}
+
+describe("pull", () => {
+  it("bootstraps a scope with every row, at its last seq", async () => {
+    const one = await create("a", "one");
+    const two = await create("a", "two");
+    const page = await pull("ann", { scope: "a" });
+    expect(page).toMatchObject({ scope: "a", seq: 2, epoch: "e1", has_more: false, reset: false });
+    expect(page.rows).toEqual([
+      { kind: "note", id: one, version: 1, data: { title: "one" } },
+      { kind: "note", id: two, version: 1, data: { title: "two" } },
+    ]);
+    expect(page.deleted).toEqual([]);
+  });
+
+  it("returns only what changed after since, and since itself when nothing did", async () => {
+    await create("a", "old");
+    const fresh = await create("a", "new");
+    const page = await pull("ann", { scope: "a", since: 1, epoch: "e1" });
+    expect(page.rows.map((r) => r.id)).toEqual([fresh]);
+    expect(page.seq).toBe(2);
+    const empty = await pull("ann", { scope: "a", since: 2, epoch: "e1" });
+    expect(empty).toMatchObject({ seq: 2, rows: [], deleted: [], has_more: false, reset: false });
+  });
+
+  it("returns a row changed several times once, at its current state", async () => {
+    const id = await create("a");
+    await push("ann", "a", [
+      cmd("notes.rename", { id, title: "Buy more rope" }),
+      cmd("notes.rename", { id, title: "Buy all the rope" }),
+    ]);
+    const page = await pull("ann", { scope: "a" });
+    expect(page.rows).toEqual([
+      { kind: "note", id, version: 3, data: { title: "Buy all the rope" } },
+    ]);
+    expect(page.seq).toBe(3);
+  });
+
+  it("puts a deleted row in deleted, its version raised by the delete", async () => {
+    const id = await create("a");
+    await push("ann", "a", [cmd("notes.delete", { id })]);
+    const page = await pull("ann", { scope: "a" });
+    expect(page.rows).toEqual([]);
+    expect(page.deleted).toEqual([{ kind: "note", id, version: 2 }]);
+    const since = await pull("ann", { scope: "a", since: 1, epoch: "e1" });
+    expect(since.deleted).toEqual([{ kind: "note", id, version: 2 }]);
+  });
+
+  it("pages by limit, with has_more and the page's last seq", async () => {
+    for (let i = 0; i < 5; i++) await create("a", `n${i}`);
+    const first = await pull("ann", { scope: "a", limit: 2 });
+    expect(first).toMatchObject({ seq: 2, has_more: true });
+    expect(first.rows.map((r) => r.data.title)).toEqual(["n0", "n1"]);
+    const last = await pull("ann", { scope: "a", since: 4, epoch: "e1", limit: 2 });
+    expect(last).toMatchObject({ seq: 5, has_more: false });
+  });
+
+  it("defaults limit to 500 and refuses more than 2000", async () => {
+    for (let i = 0; i < 501; i++) await create("a", `n${i}`);
+    expect(await pull("ann", { scope: "a" })).toMatchObject({ seq: 500, has_more: true });
+    await expectError(await call("ann", "/pull?scope=a&limit=2001"), 400, "invalid_request");
+  });
+
+  it("keeps seq and rows per scope", async () => {
+    await create("a");
+    await create("a");
+    const b = await create("b");
+    const page = await pull("ann", { scope: "b" });
+    expect(page.seq).toBe(1);
+    expect(page.rows.map((r) => r.id)).toEqual([b]);
+  });
+
+  it("answers 400 to a malformed query", async () => {
+    await expectError(await call("ann", "/pull"), 400, "invalid_request");
+    await expectError(await call("ann", "/pull?scope=a&since=x"), 400, "invalid_request");
+    await expectError(await call("ann", "/pull?scope=a&since=-1"), 400, "invalid_request");
+    await expectError(await call("ann", "/pull?scope=a&epoch="), 400, "invalid_request");
+  });
+
+  it("answers 401 without a user and 403 for a scope the caller may not read", async () => {
+    await expectError(await call(null, "/pull?scope=a"), 401, "unauthenticated");
+    await expectError(await call("bob", "/pull?scope=a"), 403, "scope_forbidden");
+  });
+});
+
+describe("epoch and reset", () => {
+  it("does not reset a bootstrap, with or without an epoch", async () => {
+    await create("a");
+    expect((await pull("ann", { scope: "a" })).reset).toBe(false);
+    expect((await pull("ann", { scope: "a", epoch: "stale" })).reset).toBe(false);
+  });
+
+  it("resets when since is above 0 and the epoch is missing", async () => {
+    await create("a", "one");
+    await create("a", "two");
+    const page = await pull("ann", { scope: "a", since: 1 });
+    expect(page).toMatchObject({ reset: true, seq: 2, epoch: "e1" });
+    expect(page.rows).toHaveLength(2);
+  });
+
+  it("resets a client on an old epoch once the epoch moves", async () => {
+    await create("a");
+    server.bumpEpoch("a");
+    const page = await pull("ann", { scope: "a", since: 1, epoch: "e1" });
+    expect(page).toMatchObject({ reset: true, epoch: "e2" });
+    expect(page.rows).toHaveLength(1);
+    expect((await pull("ann", { scope: "a", since: 1, epoch: "e2" })).reset).toBe(false);
+  });
+
+  it("resets when since is past the scope's last seq, as after a restore", async () => {
+    const kept = await create("a", "kept");
+    const before = server.snapshot("a");
+    await create("a", "lost");
+    await create("a", "lost too");
+    server.restore("a", before);
+    const page = await pull("ann", { scope: "a", since: 3, epoch: "e1" });
+    expect(page).toMatchObject({ reset: true, seq: 1 });
+    expect(page.rows.map((r) => r.id)).toEqual([kept]);
+  });
+});
+
+describe("push", () => {
+  it("runs commands in order and answers each with a receipt, in order", async () => {
+    const id = randomUUID();
+    const commands = [
+      cmd("notes.create", { id, title: "Fix the gate" }),
+      cmd("notes.rename", { id, title: "Fix the gate now" }),
+    ];
+    const results = await push("ann", "a", commands);
+    expect(results).toEqual([
+      { id: commands[0]!.id, status: "accepted", seq: 1, result: { id } },
+      { id: commands[1]!.id, status: "accepted", seq: 2 },
+    ]);
+  });
+
+  it("gives an accepted receipt the seq a pull must reach to carry its effects", async () => {
+    await create("a");
+    const id = randomUUID();
+    const [receipt] = await push("ann", "a", [cmd("notes.create", { id, title: "x" })]);
+    const page = await pull("ann", { scope: "a", since: 1, epoch: "e1" });
+    expect(page.seq).toBe((receipt as Receipt & { seq: number }).seq);
+    expect(page.rows.map((r) => r.id)).toEqual([id]);
+  });
+
+  it("answers a command that writes nothing with the scope's current seq", async () => {
+    await create("a");
+    expect(await push("ann", "a", [cmd("notes.mine", {})])).toMatchObject([
+      { status: "accepted", seq: 1 },
+    ]);
+  });
+
+  it("rejects unknown commands, bad args and denied callers without failing the batch", async () => {
+    const id = randomUUID();
+    const results = await push("bob", "b", [
+      cmd("notes.fly", {}),
+      cmd("notes.create", { id }),
+      cmd("notes.mine", {}),
+      cmd("notes.create", { id, title: "still runs" }),
+    ]);
+    expect(results.map((r) => [r.status, "code" in r ? r.code : r.seq])).toEqual([
+      ["rejected", "unknown_command"],
+      ["rejected", "invalid_args"],
+      ["rejected", "permission_denied"],
+      ["accepted", 1],
+    ]);
+    expect(results[1]).toMatchObject({ message: "No title." });
+  });
+
+  it("passes a host app's own code through", async () => {
+    const results = await push("ann", "a", [cmd("notes.rename", { id: randomUUID(), title: "" })]);
+    expect(results).toMatchObject([{ status: "rejected", code: "not_found" }]);
+  });
+
+  it("runs each command in its own transaction: a failure writes nothing", async () => {
+    const id = randomUUID();
+    const results = await push("ann", "a", [cmd("notes.boom", { id })]);
+    expect(results).toMatchObject([{ status: "rejected", code: "internal_error" }]);
+    const page = await pull("ann", { scope: "a" });
+    expect(page).toMatchObject({ seq: 0, rows: [] });
+  });
+
+  it("conflicts on a stale base version, writes nothing and lists current versions", async () => {
+    const id = await create("a");
+    await push("ann", "a", [cmd("notes.rename", { id, title: "theirs" })]);
+    const base_versions = [{ kind: "note", id, version: 1 }];
+    const [receipt] = await push("ann", "a", [
+      cmd("notes.rename", { id, title: "mine" }, { base_versions }),
+    ]);
+    expect(receipt).toMatchObject({
+      status: "conflicted",
+      code: "version_conflict",
+      result: { current: [{ kind: "note", id, version: 2 }] },
+    });
+    const page = await pull("ann", { scope: "a" });
+    expect(page).toMatchObject({ seq: 2, rows: [{ data: { title: "theirs" } }] });
+  });
+
+  it("accepts a matching base version, and last write wins without one", async () => {
+    const id = await create("a");
+    const [checked] = await push("ann", "a", [
+      cmd(
+        "notes.rename",
+        { id, title: "v2" },
+        { base_versions: [{ kind: "note", id, version: 1 }] },
+      ),
+    ]);
+    expect(checked?.status).toBe("accepted");
+    const [blind] = await push("ann", "a", [cmd("notes.rename", { id, title: "v3" })]);
+    expect(blind?.status).toBe("accepted");
+  });
+
+  it("conflicts on a base version for a row that is gone", async () => {
+    const id = await create("a");
+    await push("ann", "a", [cmd("notes.delete", { id })]);
+    const [receipt] = await push("ann", "a", [
+      cmd(
+        "notes.rename",
+        { id, title: "x" },
+        { base_versions: [{ kind: "note", id, version: 1 }] },
+      ),
+    ]);
+    expect(receipt).toMatchObject({ status: "conflicted", code: "version_conflict" });
+  });
+
+  it("answers a replayed id with its first receipt, and runs nothing again", async () => {
+    const id = randomUUID();
+    const command = cmd("notes.create", { id, title: "once" });
+    const first = await push("ann", "a", [command]);
+    await create("a", "later");
+    const again = await push("ann", "a", [command]);
+    expect(again).toEqual(first);
+    expect(runs).toBe(2);
+    expect((await pull("ann", { scope: "a" })).seq).toBe(2);
+  });
+
+  it("replays rejected receipts unchanged too", async () => {
+    const command = cmd("notes.create", { id: randomUUID() });
+    const first = await push("ann", "a", [command]);
+    expect(
+      await push("ann", "a", [{ ...command, args: { id: randomUUID(), title: "ok" } }]),
+    ).toEqual(first);
+  });
+
+  it("rejects an id already used in another scope, revealing nothing about it", async () => {
+    const command = cmd("notes.create", { id: randomUUID(), title: "in a" });
+    await push("ann", "a", [command]);
+    const [receipt] = await push("ann", "b", [command]);
+    expect(receipt).toEqual({ id: command.id, status: "rejected", code: "command_id_in_use" });
+    expect((await pull("ann", { scope: "b" })).seq).toBe(0);
+  });
+
+  it("answers 413 to more than 200 commands", async () => {
+    const commands = Array.from({ length: 201 }, () => cmd("notes.mine", {}));
+    await expectError(await rawPush("ann", { scope: "a", commands }), 413, "batch_too_large");
+  });
+
+  it("answers 400 to a malformed body", async () => {
+    await expectError(
+      await call("ann", "/push", { method: "POST", body: "{" }),
+      400,
+      "invalid_request",
+    );
+    await expectError(await rawPush("ann", { scope: "a", commands: [] }), 400, "invalid_request");
+    await expectError(
+      await rawPush("ann", { scope: "a", commands: [{ ...cmd("notes.mine", {}), id: "42" }] }),
+      400,
+      "invalid_request",
+    );
+  });
+
+  it("answers 401 without a user and 403 for a scope the caller may not read", async () => {
+    const body = { scope: "a", commands: [cmd("notes.mine", {})] };
+    await expectError(await rawPush(null, body), 401, "unauthenticated");
+    await expectError(await rawPush("bob", body), 403, "scope_forbidden");
+  });
+});
+
+// Reads `event: seq` frames off a stream; skips `: ping` comments unless asked.
+function reader(res: Response) {
+  const body = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const frame = async () => {
+    for (;;) {
+      const end = buffer.indexOf("\n\n");
+      if (end >= 0) {
+        const text = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        return text;
+      }
+      const { value, done } = await body.read();
+      if (done) throw new Error("stream ended");
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+  return {
+    frame,
+    async event() {
+      for (;;) {
+        const text = await frame();
+        if (text.startsWith(":")) continue;
+        const [event, data] = text.split("\n");
+        expect(event).toBe("event: seq");
+        return valid("StreamEvent", JSON.parse(data!.replace(/^data: /, ""))) as StreamEvent;
+      }
+    },
+    close: () => body.cancel(),
+  };
+}
+
+describe("stream", () => {
+  it("sends one event per scope when it opens", async () => {
+    await create("a");
+    const res = await call("ann", "/stream?scope=a&scope=b");
+    expect(res.headers.get("content-type")).toBe("text/event-stream");
+    const events = reader(res);
+    expect(await events.event()).toEqual({ scope: "a", seq: 1, epoch: "e1" });
+    expect(await events.event()).toEqual({ scope: "b", seq: 0, epoch: "e1" });
+    await events.close();
+  });
+
+  it("sends an event each time a scope's seq or epoch moves", async () => {
+    const events = reader(await call("ann", "/stream?scope=a"));
+    await events.event();
+    await create("a");
+    expect(await events.event()).toEqual({ scope: "a", seq: 1, epoch: "e1" });
+    server.bumpEpoch("a");
+    expect(await events.event()).toEqual({ scope: "a", seq: 1, epoch: "e2" });
+    const before = server.snapshot("a");
+    await create("a");
+    await events.event();
+    server.restore("a", before);
+    expect(await events.event()).toEqual({ scope: "a", seq: 1, epoch: "e2" });
+    await events.close();
+  });
+
+  it("says nothing about scopes it was not asked for", async () => {
+    const events = reader(await call("ann", "/stream?scope=a"));
+    await events.event();
+    await create("b");
+    await create("a");
+    expect((await events.event()).scope).toBe("a");
+    await events.close();
+  });
+
+  describe("with fake timers", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("pings at least every 30 seconds", async () => {
+      const events = reader(await call("ann", "/stream?scope=a"));
+      await events.event();
+      vi.advanceTimersByTime(30_000);
+      expect(await events.frame()).toBe(": ping");
+      await events.close();
+    });
+  });
+
+  it("answers 400 without a scope, 401 without a user, 403 for an unreadable scope", async () => {
+    await expectError(await call("ann", "/stream"), 400, "invalid_request");
+    await expectError(await call(null, "/stream?scope=b"), 401, "unauthenticated");
+    await expectError(await call("bob", "/stream?scope=b&scope=a"), 403, "scope_forbidden");
+  });
+});
+
+describe("routes", () => {
+  it("answers 404 to anything else", async () => {
+    expect((await call("ann", "/nope")).status).toBe(404);
+    expect((await call("ann", "/pull?scope=a", { method: "POST" })).status).toBe(404);
+  });
+});
+
+describe("listen", () => {
+  it("serves pull, push and stream on a port", async () => {
+    const http = await server.listen(0);
+    try {
+      const auth = { authorization: "Bearer ann" };
+      const pushed = await fetch(`${http.url}/push`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          scope: "a",
+          commands: [cmd("notes.create", { id: randomUUID(), title: "x" })],
+        }),
+      });
+      expect(pushed.status).toBe(200);
+      const pulled = await fetch(`${http.url}/pull?scope=a`, { headers: auth });
+      expect(await pulled.json()).toMatchObject({ seq: 1, rows: [{ data: { title: "x" } }] });
+      const events = reader(await fetch(`${http.url}/stream?scope=a`, { headers: auth }));
+      expect(await events.event()).toEqual({ scope: "a", seq: 1, epoch: "e1" });
+      await events.close();
+    } finally {
+      await http.close();
+    }
+  });
+});
