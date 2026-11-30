@@ -1,0 +1,195 @@
+# The tideline protocol, v1
+
+Three HTTP routes between the browser core and a server adapter: `pull` reads changes, `push` sends commands, `stream` says when to pull. This page is the contract (D6 to D12 in `architecture/decisions.md`). The schemas are `packages/protocol/src/protocol.schema.json`, the TypeScript types `packages/protocol/src/index.ts`; every JSON example below names its schema and is checked against it in a test.
+
+All bodies are JSON (`snake_case` keys). All three routes sit under one base URL the host app chooses, and use the host app's own authentication: the adapter never decides who may see or change a row, it asks the host's scope and permission hooks.
+
+## Terms
+
+- **Scope.** What the host app isolates data by: an org, a project, a household, a user. A string. A client syncs one or more scopes; every route works on one scope at a time.
+- **Row.** One synced object: a `kind` (`note`, `task`), an `id` and a `version`. Ids are UUIDs; a row the client creates gets a client-generated UUIDv7, and the adapter accepts it.
+- **Version.** An integer per row, starting at 1 and rising by one on every committed change, deletion included.
+- **Change log.** Every committed change writes `(scope, seq, kind, id, version)`. `seq` rises in commit order within a scope (a counter row locked by the writing transaction), so a client at `seq` N has seen every change up to N. A delete writes a tombstone entry like any other change.
+- **Epoch.** An opaque string per scope. It changes when the scope's data is replaced (a restore, a reseed) or when who may see what changes. A client holding an old epoch starts that scope again.
+- **Command.** A named write. The client never sends row patches: it sends `{id, name, args, base_versions}` and the server runs its own service function for `name`. The client runs a local applier for the same name so the result shows at once.
+
+## Pull
+
+`GET {base}/pull?scope=org_7f3a&since=41&epoch=e1&limit=500`. The query, as parsed:
+
+```json PullQuery
+{ "scope": "org_7f3a", "since": 41, "epoch": "e1", "limit": 500 }
+```
+
+`since` defaults to 0 (a bootstrap: everything), `limit` to 500 (at most 2000). Leave out `epoch` on a bootstrap.
+
+The server reads the change log after `since`, at most `limit` entries, and answers with the current state of each row they name. A row changed several times appears once. A row that no longer exists, or that the caller may no longer see, is in `deleted`.
+
+```json PullResponse
+{
+  "scope": "org_7f3a",
+  "seq": 44,
+  "epoch": "e1",
+  "has_more": false,
+  "reset": false,
+  "rows": [
+    {
+      "kind": "note",
+      "id": "0193a5e2-7c1a-7b3e-9f00-5a1d2c3b4e5f",
+      "version": 3,
+      "data": { "title": "Buy rope", "done": false }
+    }
+  ],
+  "deleted": [{ "kind": "note", "id": "0193a5e2-8d2b-7c4f-a011-6b2e3d4c5f60", "version": 2 }]
+}
+```
+
+- `seq`: the last change log entry in this page, or `since` when there was none. Send it back as `since`.
+- `epoch`: the scope's current epoch. Send it back as `epoch`.
+- `has_more`: more entries wait past `seq`. Pull again straight away.
+- `reset`: see below.
+
+### Epoch and reset
+
+The server answers `reset: true` when `since` is above 0 and either the client's `epoch` is not the current one, or `since` is past the scope's last `seq` (the data was restored to an earlier point). It then reads from 0, as for a bootstrap:
+
+```json PullResponse
+{
+  "scope": "org_7f3a",
+  "seq": 12,
+  "epoch": "e2",
+  "has_more": true,
+  "reset": true,
+  "rows": [
+    {
+      "kind": "note",
+      "id": "0193a5e2-7c1a-7b3e-9f00-5a1d2c3b4e5f",
+      "version": 3,
+      "data": { "title": "Buy rope", "done": false }
+    }
+  ],
+  "deleted": []
+}
+```
+
+On `reset` the client drops its local copy of that scope, keeps this page and the pages after it, and keeps its outbox: pending commands are re-applied on top. No per-row retroactive removal in v1: a permission change bumps the epoch and every client of that scope starts over.
+
+A caller who may no longer read the scope at all gets `403 scope_forbidden` (below). The client drops its local copy of that scope and stops syncing it; its pending commands for that scope become `rejected` with `scope_forbidden`, so a person sees what did not sync.
+
+## Push
+
+`POST {base}/push` with one scope's commands, oldest first, at most 200:
+
+```json PushRequest
+{
+  "scope": "org_7f3a",
+  "commands": [
+    {
+      "id": "0193a5e3-0a00-7d10-8e22-7c3f4e5d6a71",
+      "name": "notes.create",
+      "args": { "id": "0193a5e3-0a00-7d10-8e22-7c3f4e5d6a72", "title": "Fix the gate" }
+    },
+    {
+      "id": "0193a5e3-0b00-7d10-8e22-7c3f4e5d6a73",
+      "name": "notes.rename",
+      "args": { "id": "0193a5e2-7c1a-7b3e-9f00-5a1d2c3b4e5f", "title": "Buy more rope" },
+      "base_versions": [
+        { "kind": "note", "id": "0193a5e2-7c1a-7b3e-9f00-5a1d2c3b4e5f", "version": 3 }
+      ]
+    }
+  ]
+}
+```
+
+- `id`: client-generated (UUIDv7), and the idempotency key.
+- `name`: a command the host app registered, dotted lower case.
+- `args`: whatever that command takes. The server validates them per command.
+- `base_versions`: the rows the command was based on. Absent or empty: last write wins.
+
+The server runs the commands in order, each in its own transaction, and answers each with a receipt, in the same order:
+
+```json PushResponse
+{
+  "results": [
+    {
+      "id": "0193a5e3-0a00-7d10-8e22-7c3f4e5d6a71",
+      "status": "accepted",
+      "seq": 45,
+      "result": { "id": "0193a5e3-0a00-7d10-8e22-7c3f4e5d6a72" }
+    },
+    {
+      "id": "0193a5e3-0b00-7d10-8e22-7c3f4e5d6a73",
+      "status": "conflicted",
+      "code": "version_conflict",
+      "message": "Someone changed this note first.",
+      "result": {
+        "current": [{ "kind": "note", "id": "0193a5e2-7c1a-7b3e-9f00-5a1d2c3b4e5f", "version": 4 }]
+      }
+    }
+  ]
+}
+```
+
+- `accepted`: committed. `seq` is the scope's change log position once it committed; a pull that reaches it carries its effects. `result` is what it made, if anything.
+- `rejected`: invalid, and never retried. `code` says why: `unknown_command`, `invalid_args`, `permission_denied`, `command_id_in_use`, `internal_error`, or one of the host app's own.
+- `conflicted`: a row in `base_versions` is at another version. Nothing was written. `code` is `version_conflict` or a host app's own; `result.current` may list the rows' current versions. A person decides what happens next.
+
+Every non-accepted receipt has a `code`; `message` is for people. A rejection never fails the batch: the response is `200` with one receipt per command.
+
+**Replays.** A command id the server has seen before gets its first receipt back, unchanged, and nothing runs again. Two concurrent replays serialise on the receipt's key, so one applies. An id already used in another scope is `rejected` with `command_id_in_use`, and reveals nothing about the other scope.
+
+## Stream
+
+`GET {base}/stream?scope=org_7f3a&scope=org_91bc` opens a server-sent events stream. It carries no data, only positions: one `seq` event per scope each time its `seq` or `epoch` moves, and one per scope when the stream opens. The frame is `event: seq` then `data:` with:
+
+```json StreamEvent
+{ "scope": "org_7f3a", "seq": 45, "epoch": "e1" }
+```
+
+The client pulls that scope when `seq` is past its own or `epoch` is not its own. Events can be coalesced or dropped: a later event says everything an earlier one did. The server sends a comment line (`: ping`) at least every 30 seconds.
+
+When the stream is down, the client polls each scope (pull every 30 seconds) and retries the stream with backoff.
+
+## Errors
+
+A request that fails as a whole gets a non-2xx status and this body:
+
+```json ErrorResponse
+{ "error": { "code": "scope_forbidden", "message": "You can't read this scope." } }
+```
+
+| Status | `code`            | Client does                                                           |
+| ------ | ----------------- | --------------------------------------------------------------------- |
+| 400    | `invalid_request` | Stops and reports: a client bug. Commands stay `sent`.                |
+| 401    | `unauthenticated` | Stops syncing until the host app signs in again.                      |
+| 403    | `scope_forbidden` | Drops the scope's local copy; its pending commands become `rejected`. |
+| 413    | `batch_too_large` | Sends smaller batches.                                                |
+| 500    | `internal_error`  | Retries with backoff.                                                 |
+
+A network failure, or a 5xx without this body, is retried with backoff like a 500. A failed push leaves its commands `sent`; they go again, and replays answer any that already ran.
+
+## The outbox
+
+The client keeps each command in an outbox, in order, until it is settled. Its states:
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued: applied locally
+  queued --> sent: pushed
+  sent --> sent: push failed, resent
+  sent --> accepted: receipt
+  sent --> rejected: receipt
+  sent --> conflicted: receipt
+  queued --> superseded: edited or discarded
+  rejected --> superseded: resolved
+  conflicted --> superseded: resolved
+  accepted --> [*]: a pull reached its seq
+```
+
+- **queued**: applied locally, not yet pushed.
+- **sent**: in a push with no receipt yet. Never edited while sent: wait for the receipt.
+- **accepted**: the receipt said so. Shown as synced only now. Dropped once a pull reaches the receipt's `seq`, because server state now carries it.
+- **rejected**, **conflicted**: the local effect is rolled back (it is no longer re-applied). Held for a person, who edits it (a new `queued` command; the old one becomes `superseded`) or discards it.
+- **superseded**: replaced or discarded. Never sent again.
+
+**Sync loop.** Push the queued and sent commands, then pull until `has_more` is false. After every pull the client rebuilds its view: server state, then every `queued` and `sent` command, and every `accepted` one whose `seq` the pull has not reached, re-applied on top, in order.
