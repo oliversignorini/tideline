@@ -1,0 +1,260 @@
+import "fake-indexeddb/auto";
+
+import type { Row } from "@tideline/protocol";
+import { createDemoServer } from "@tideline/protocol/demo";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  type Applier,
+  openCommands,
+  openIndexedDbStorage,
+  openLocalStore,
+  openOutbox,
+  openSync,
+  type Network,
+} from "./index";
+
+let dbCount = 0;
+const freshName = () => `tideline-sync-${++dbCount}`;
+const URL_BASE = "http://tideline.test";
+
+const appliers: Record<string, Applier> = {
+  "notes.create": (tx, args) => tx.put("note", args.id as string, { title: args.title }),
+  "notes.rename": (tx, args) => {
+    const n = tx.get("note", args.id as string);
+    if (!n) throw new Error("No such note.");
+    tx.put("note", args.id as string, { ...n.data, title: args.title });
+  },
+  "notes.delete": (tx, args) => tx.delete("note", args.id as string),
+  // A name the server's schema refuses: its push is a 400.
+  Bad: () => {},
+};
+
+function fakeNetwork() {
+  let on = true;
+  const target = new EventTarget();
+  const network: Network = {
+    online: () => on,
+    subscribe(onChange) {
+      target.addEventListener("change", onChange);
+      return () => target.removeEventListener("change", onChange);
+    },
+  };
+  return {
+    network,
+    set(value: boolean) {
+      on = value;
+      target.dispatchEvent(new Event("change"));
+    },
+  };
+}
+
+type Server = ReturnType<typeof createDemoServer>;
+
+/** The server as `fetch`, failing like a dropped connection while the network is off. */
+function wire(server: Server, net: ReturnType<typeof fakeNetwork>) {
+  const requests: string[] = [];
+  let failures: Response[] = [];
+  const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!net.network.online()) throw new TypeError("Failed to fetch");
+    const req = new Request(input, init);
+    requests.push(`${req.method} ${new URL(req.url).pathname}${new URL(req.url).search}`);
+    const failure = failures.shift();
+    return failure ?? server.handle(req);
+  };
+  return { fetch, requests, failWith: (...responses: Response[]) => (failures = responses) };
+}
+
+/** Pushes straight to the server as ann: another client's write. */
+async function elsewhere(server: Server, name: string, args: Record<string, unknown>) {
+  const res = await server.handle(
+    new Request(`${URL_BASE}/push`, {
+      method: "POST",
+      headers: { authorization: "Bearer ann", "content-type": "application/json" },
+      body: JSON.stringify({ scope: "a", commands: [{ id: crypto.randomUUID(), name, args }] }),
+    }),
+  );
+  const { results } = (await res.json()) as { results: { status: string }[] };
+  expect(results[0]!.status).toBe("accepted");
+}
+
+/** Everything in scope a, as a fresh bootstrap sees it. */
+async function serverRows(server: Server) {
+  const res = await server.handle(
+    new Request(`${URL_BASE}/pull?scope=a&limit=2000`, {
+      headers: { authorization: "Bearer ann" },
+    }),
+  );
+  return byId(((await res.json()) as { rows: Row[] }).rows);
+}
+
+const byId = (rows: readonly Row[]) => [...rows].sort((a, b) => a.id.localeCompare(b.id));
+
+const opened: { close(): void }[] = [];
+afterEach(() => {
+  for (const o of opened.splice(0)) o.close();
+  vi.useRealTimers();
+});
+
+async function open({
+  server = createDemoServer(),
+  net = fakeNetwork(),
+  name = freshName(),
+  token = "ann",
+}: { server?: Server; net?: ReturnType<typeof fakeNetwork>; name?: string; token?: string } = {}) {
+  const storage = await openIndexedDbStorage(name);
+  const store = await openLocalStore({ storage, schemaHash: "h1" });
+  const outbox = await openOutbox(storage);
+  const commands = openCommands({ store, outbox, appliers });
+  const w = wire(server, net);
+  const sync = await openSync({
+    url: URL_BASE,
+    scopes: ["a"],
+    headers: { authorization: `Bearer ${token}` },
+    storage,
+    store,
+    outbox,
+    commands,
+    fetch: w.fetch,
+    network: net.network,
+  });
+  opened.push(sync, storage);
+  return { server, net, name, storage, store, outbox, commands, sync, notes: store.collection("note"), ...w };
+}
+
+describe("sync loop", () => {
+  it("goes offline, queues three commands, reconnects and ends equal to the server", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    const c = await open({ server });
+    await c.sync.sync(); // bootstrap
+    expect(c.notes.all().map((r) => r.data.title)).toEqual(["Buy rope"]);
+
+    c.net.set(false);
+    await c.commands.run("a", "notes.create", { id: "n2", title: "Fix the gate" });
+    await c.commands.run("a", "notes.rename", { id: "n1", title: "Buy more rope" });
+    await c.commands.run("a", "notes.create", { id: "n3", title: "Paint the shed" });
+    await elsewhere(server, "notes.create", { id: "n4", title: "Made elsewhere" });
+    const before = c.requests.length;
+    await c.sync.sync();
+    expect(c.requests.length).toBe(before); // offline: nothing sent
+    expect(c.outbox.all().map((e) => e.state)).toEqual(["queued", "queued", "queued"]);
+
+    c.net.set(true); // reconnecting syncs by itself
+    await vi.waitFor(() => expect(c.outbox.all()).toEqual([]));
+    expect(byId(c.notes.all())).toEqual(await serverRows(server));
+    expect(byId(c.notes.all()).map((r) => r.data.title)).toEqual([
+      "Buy more rope",
+      "Fix the gate",
+      "Paint the shed",
+      "Made elsewhere",
+    ]);
+  });
+
+  it("keeps its place across a reload and pulls only what changed since", async () => {
+    const server = createDemoServer();
+    const name = freshName();
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    const first = await open({ server, name });
+    await first.sync.sync();
+    first.sync.close();
+    first.storage.close();
+
+    await elsewhere(server, "notes.create", { id: "n2", title: "Fix the gate" });
+    const second = await open({ server, name });
+    expect(second.notes.all().map((r) => r.data.title)).toEqual(["Buy rope"]);
+    await second.sync.sync();
+    expect(second.requests).toContain("GET /pull?scope=a&since=1&epoch=e1");
+    expect(byId(second.notes.all())).toEqual(await serverRows(server));
+  });
+
+  it("drops its copy on an epoch reset and re-applies its pending commands", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    const before = server.snapshot("a");
+    await elsewhere(server, "notes.create", { id: "n2", title: "Gone after the restore" });
+    const c = await open({ server });
+    await c.sync.sync();
+    expect(c.notes.all()).toHaveLength(2);
+
+    server.restore("a", before);
+    c.net.set(false);
+    await c.commands.run("a", "notes.create", { id: "n3", title: "Paint the shed" });
+    c.net.set(true);
+    await vi.waitFor(() => expect(c.outbox.all()).toEqual([]));
+    expect(byId(c.notes.all()).map((r) => r.data.title)).toEqual(["Buy rope", "Paint the shed"]);
+    expect(byId(c.notes.all())).toEqual(await serverRows(server));
+  });
+
+  it("backs off and retries after a server error", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    const net = fakeNetwork();
+    net.set(false); // so opening doesn't sync before the failures are set
+    const c = await open({ server, net });
+    const boom = () => Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 });
+    c.failWith(boom(), boom());
+    net.set(true);
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "internal_error" });
+    expect(c.requests).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1000); // first retry, fails again
+    expect(c.requests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1999); // the second waits longer
+    expect(c.requests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(c.notes.all()).toHaveLength(1));
+  });
+
+  it("stops syncing when the server says sign in again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const net = fakeNetwork();
+    net.set(false);
+    const c = await open({ net, token: "" });
+    net.set(true);
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "unauthenticated" });
+    const sent = c.requests.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(c.requests.length).toBe(sent);
+  });
+
+  it("drops a scope it may no longer read and rejects its pending commands", async () => {
+    let readable = true;
+    const server = createDemoServer({ canRead: () => readable });
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    const c = await open({ server });
+    await c.sync.sync();
+    c.net.set(false);
+    await c.commands.run("a", "notes.create", { id: "n2", title: "Fix the gate" });
+    readable = false;
+    c.net.set(true);
+    await vi.waitFor(() =>
+      expect(c.outbox.all().map((e) => [e.state, e.code])).toEqual([["rejected", "scope_forbidden"]]),
+    );
+    expect(c.notes.all()).toEqual([]);
+    const sent = c.requests.length;
+    await c.sync.sync();
+    expect(c.requests.length).toBe(sent); // the scope is no longer synced
+  });
+
+  it("rejects a push the server refuses as malformed and a command too large to send", async () => {
+    const c = await open();
+    await c.sync.sync();
+    c.net.set(false);
+    await c.commands.run("a", "Bad", {});
+    await c.commands.run("a", "notes.create", { id: "n1", title: "x".repeat(1024 * 1024) });
+    await c.commands.run("a", "notes.create", { id: "n2", title: "Fix the gate" });
+    c.net.set(true);
+    await vi.waitFor(() =>
+      expect(c.outbox.all().map((e) => [e.state, e.code])).toEqual([
+        ["rejected", "invalid_request"],
+        ["rejected", "command_too_large"],
+        // A 400 rejects the whole push it was in.
+        ["rejected", "invalid_request"],
+      ]),
+    );
+    expect(c.notes.all()).toEqual([]);
+    expect(c.requests.filter((r) => r.startsWith("POST"))).toHaveLength(1);
+  });
+});
