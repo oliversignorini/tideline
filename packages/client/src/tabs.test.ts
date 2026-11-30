@@ -37,7 +37,8 @@ beforeAll(async () => {
                 body,
               }),
             );
-            res.writeHead(response.status, Object.fromEntries(response.headers));
+            response.headers.forEach((value, key) => res.setHeader(key, value));
+            res.writeHead(response.status);
             res.end(Buffer.from(await response.arrayBuffer()));
           });
         },
@@ -95,7 +96,8 @@ const shows = (page: Page, title: string) =>
 it("syncs from one tab, shows every change in both, and hands over when it closes", async () => {
   const context = await browser.newContext();
   const [first, second] = [await context.newPage(), await context.newPage()];
-  const [firstRequests, secondRequests]: string[][] = [[], []];
+  const firstRequests: string[] = [];
+  const secondRequests: string[] = [];
   await open(first, firstRequests);
   await first.waitForFunction(() => client.leading());
   await open(second, secondRequests);
