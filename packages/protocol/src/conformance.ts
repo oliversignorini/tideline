@@ -116,6 +116,7 @@ export async function runConformance(
   const ids = (refs: RowRef[]) => refs.map((r) => r.id);
 
   async function expectError(res: Response, status: number, code: string) {
+    if (res.status !== status) await res.body?.cancel();
     expect(res.status === status, `expected ${status} ${code}, got ${res.status}`);
     const body = valid<{ error: { code: string } }>("ErrorResponse", await res.json());
     expect(body.error.code === code, `expected ${code}, got ${body.error.code}`);
@@ -362,9 +363,10 @@ export async function runConformance(
             ...Array.from({ length: Math.min(left, MAX_PUSH_COMMANDS) }, () => create("cap")),
           );
         const page = await a.pull(scopeA, { since: anchor!.seq, epoch, limit: MAX_PULL_LIMIT * 2 });
+        const got = page.rows.length + page.deleted.length;
         expect(
-          page.seq - anchor!.seq <= MAX_PULL_LIMIT && page.has_more,
-          `a pull asking for more than ${MAX_PULL_LIMIT} must get at most ${MAX_PULL_LIMIT}: ${page.seq - anchor!.seq}`,
+          got <= MAX_PULL_LIMIT && page.has_more,
+          `a pull asking for more than ${MAX_PULL_LIMIT} must get at most ${MAX_PULL_LIMIT}: ${got}`,
         );
       },
     ],

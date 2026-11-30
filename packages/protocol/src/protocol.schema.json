@@ -44,7 +44,12 @@
         "scope": { "$ref": "#/$defs/Scope" },
         "since": { "$ref": "#/$defs/Seq", "default": 0 },
         "epoch": { "$ref": "#/$defs/Epoch" },
-        "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 500 }
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 500,
+          "description": "A limit over 2000 is read as 2000."
+        }
       }
     },
     "PullResponse": {
