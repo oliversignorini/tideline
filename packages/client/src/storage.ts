@@ -48,7 +48,7 @@ export async function openIndexedDbStorage(name: string): Promise<Storage> {
       }
       return new Promise((resolve, reject) => {
         tx.oncomplete = () => resolve();
-        tx.onerror = tx.onabort = () => reject(tx.error);
+        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("storage write aborted"));
       });
     },
     close: () => db.close(),
