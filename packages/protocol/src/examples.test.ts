@@ -59,8 +59,7 @@ describe("schema", () => {
   };
 
   it("rejects a command without an id", () => {
-    const { id: _, ...noId } = command;
-    expect(validate("Command", noId)).not.toBeNull();
+    expect(validate("Command", { name: command.name, args: command.args })).not.toBeNull();
   });
 
   it("rejects an id that is not a UUID", () => {
