@@ -46,7 +46,7 @@ export class SyncError extends Error {
 
 export interface Sync {
   /** Pushes, then pulls every scope until caught up. Offline it does nothing. Rejects with a
-   * SyncError if a round fails; a retry is already scheduled unless it was a 401. */
+   * SyncError if a round fails; a retry is already scheduled unless it was a 401 or a 400. */
   sync(): Promise<void>;
   /** Stops listening and retrying. */
   close(): void;
@@ -61,6 +61,7 @@ interface Cursor {
 }
 
 const BY_STATUS: Record<number, string> = {
+  400: "invalid_request",
   401: "unauthenticated",
   403: "scope_forbidden",
   413: "batch_too_large",
@@ -185,7 +186,7 @@ export async function openSync({
       const put = new Set(page.rows.map(rowKey));
       const dropped = page.reset ? (cursor?.rows ?? []).filter((r) => !put.has(rowKey(r))) : [];
       for (const { kind, id, version } of page.rows)
-        held.set(`${kind}/${id}`, { kind, id, version });
+        held.set(rowKey({ kind, id }), { kind, id, version });
       for (const r of page.deleted) held.delete(rowKey(r));
       // shortcut: the held list is rewritten on every page; key it per row if scopes grow past
       // a few thousand rows.
@@ -248,8 +249,11 @@ export async function openSync({
       await round();
       attempt = 0;
     } catch (error) {
-      if (error instanceof SyncError && error.code === "unauthenticated") signedOut = error;
-      else if (!closed) timer = setTimeout(kick, retryDelay(attempt++));
+      const code = error instanceof SyncError ? error.code : undefined;
+      if (code === "unauthenticated") signedOut = error as SyncError;
+      // A 400 on pull is a client bug: retrying asks the same thing again. The next sync() tries.
+      else if (!closed && code !== "invalid_request")
+        timer = setTimeout(kick, retryDelay(attempt++));
       throw error;
     } finally {
       running = undefined;

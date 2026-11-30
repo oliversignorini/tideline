@@ -346,7 +346,9 @@ describe("sync loop", () => {
     c.net.set(false);
     for (let i = 0; i < 201; i++)
       await c.commands.run("a", "notes.create", { id: `n${i}`, title: `Note ${i}` });
-    c.failWith(Response.json({ error: { code: "batch_too_large", message: "x" } }, { status: 413 }));
+    c.failWith(
+      Response.json({ error: { code: "batch_too_large", message: "x" } }, { status: 413 }),
+    );
     const before = c.requests.length;
     c.net.set(true);
     await vi.waitFor(() => expect(c.outbox.all()).toEqual([]), { timeout: 10_000 });
