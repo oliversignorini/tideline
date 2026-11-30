@@ -8,8 +8,8 @@ All bodies are JSON (`snake_case` keys). All three routes sit under one base URL
 
 - **Scope.** What the host app isolates data by: an org, a project, a household, a user. A string. A client syncs one or more scopes; every route works on one scope at a time.
 - **Row.** One synced object: a `kind` (`note`, `task`), an `id` and a `version`. Ids are UUIDs; a row the client creates gets a client-generated UUIDv7, and the adapter accepts it.
-- **Version.** An integer per row, starting at 1 and rising by one on every committed change, deletion included.
-- **Change log.** Every committed change writes `(scope, seq, kind, id, version)`. `seq` rises in commit order within a scope (a counter row locked by the writing transaction), so a client at `seq` N has seen every change up to N. A delete writes a tombstone entry like any other change.
+- **Version.** An integer per row, starting at 1 and rising by one on every committed command that changes it, deletion included. A command that writes a row several times raises its version once.
+- **Change log.** Every committed change writes `(scope, seq, kind, id, version)`. `seq` rises in commit order within a scope (a counter row locked by the writing transaction), so a client at `seq` N has seen every change up to N. A delete writes a tombstone entry like any other change. A row created and deleted by the same command never existed: no entry, no tombstone.
 - **Epoch.** An opaque, non-empty string per scope. It changes when the scope's data is replaced (a restore, a reseed) or when who may see what changes. A client holding an old epoch starts that scope again. A new epoch may restart `seq`, so `seq` values are only ever compared within one epoch.
 - **Command.** A named write. The client never sends row patches: it sends `{id, name, args, base_versions}` and the server runs its own service function for `name`. The client runs a local applier for the same name so the result shows at once.
 
@@ -23,7 +23,7 @@ All bodies are JSON (`snake_case` keys). All three routes sit under one base URL
 
 `since` defaults to 0 (a bootstrap: everything), `limit` to 500 (at most 2000). Leave out `epoch` on a bootstrap.
 
-The server reads the change log after `since`, at most `limit` entries, and answers with the current state of each row they name. A row changed several times appears once. A row that no longer exists, or that the caller may no longer see, is in `deleted`.
+The server reads the change log after `since`, at most `limit` entries, and answers with the current state of each row they name. A row changed several times appears once. A row that no longer exists is in `deleted`. v1 has no per-row visibility: when who may see what changes, the scope's epoch moves and the client starts over (below).
 
 ```json PullResponse
 {
@@ -78,7 +78,7 @@ A caller who may no longer read the scope at all gets `403 scope_forbidden` (bel
 
 ## Push
 
-`POST {base}/push` with one scope's commands, oldest first, at most 200:
+`POST {base}/push` with one scope's commands, oldest first: at most 200 commands in at most 1 MiB of body, or `413 batch_too_large`:
 
 ```json PushRequest
 {
@@ -137,6 +137,8 @@ The server runs the commands in order, each in its own transaction, and answers 
 Every non-accepted receipt has a `code`; `message` is for people. A rejection never fails the batch: the response is `200` with one receipt per command.
 
 **Replays.** A command id the server has seen before gets its first receipt back, unchanged, and nothing runs again. Two concurrent replays serialise on the receipt's key, so one applies. An id already used in another scope is `rejected` with `command_id_in_use`, and reveals nothing about the other scope.
+
+**Receipts and restores.** A receipt is stored in the same transaction as its command's writes, so a command that committed always replays. Receipts are part of the scope's data: a restore takes them back to the restored point with the rows. A command whose receipt predates that point still replays it. One that ran after it is forgotten, as its effects are: pushed again, it runs again against the restored data, and its receipt carries a `seq` in the new epoch. So a client's `sent` commands, pushed again after a `reset`, each apply once to the restored data.
 
 ## Stream
 
