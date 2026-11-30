@@ -1,5 +1,5 @@
 // The wire shapes of docs/protocol.md. Keep these, protocol.schema.json and the doc in step.
-import schema from "./protocol.schema.json";
+import schema from "./protocol.schema.json" with { type: "json" };
 
 export { schema };
 

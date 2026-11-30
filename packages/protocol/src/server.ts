@@ -14,17 +14,17 @@ import type {
   RowRef,
   Scope,
   StreamEvent,
-} from "./index";
-import { MAX_PUSH_BYTES, MAX_PUSH_COMMANDS, schema } from "./index";
+} from "./index.ts";
+import { MAX_PUSH_BYTES, MAX_PUSH_COMMANDS, schema } from "./index.ts";
 
 /** Thrown by a command handler to answer `rejected` (or `conflicted`) with the host app's own code. */
 export class CommandError extends Error {
-  constructor(
-    readonly code: string,
-    message?: string,
-    readonly status: "rejected" | "conflicted" = "rejected",
-  ) {
+  readonly code: string;
+  readonly status: "rejected" | "conflicted";
+  constructor(code: string, message?: string, status: "rejected" | "conflicted" = "rejected") {
     super(message);
+    this.code = code;
+    this.status = status;
   }
 }
 
@@ -378,7 +378,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       };
       // Nothing a client does (an aborted upload) may crash the process.
       const http = createServer((req, res) => void serve(req, res).catch(() => res.destroy()));
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
+        http.once("error", reject);
         http.listen(port, "127.0.0.1", () => {
           const { port: bound } = http.address() as import("node:net").AddressInfo;
           resolve({

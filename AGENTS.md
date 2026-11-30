@@ -7,7 +7,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - Install: `pnpm bootstrap` (`pnpm install` plus `uv sync` in `adapters/django`)
 - Lint + typecheck: `pnpm check` (ESLint, Prettier, ruff, `tsc` in every package)
 - Unit tests: `pnpm test` (Vitest, every package); `uv run pytest` in `adapters/django`
-- Conformance: `pnpm conformance <base-url>` (arrives with issue #7)
+- Conformance: `pnpm conformance <base-url>` (an adapter's demo app); `pnpm reference-server [port]` starts one to point it at. Contract: `docs/protocol.md`, "Conformance"
 - CI runs the `checks:` block in `orca.yaml`.
 
 ## Layout
