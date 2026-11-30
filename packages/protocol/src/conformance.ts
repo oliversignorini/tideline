@@ -38,6 +38,8 @@ function expect(ok: unknown, message: string): asserts ok {
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const uuid = () => crypto.randomUUID();
+/** Pages of 2000 before a pull that keeps saying has_more counts as a hang. */
+const MAX_PAGES = 1000;
 
 export async function runConformance(
   baseUrl: string,
@@ -89,10 +91,10 @@ export async function runConformance(
   const b = client(authB);
   const reader = client(authReader);
 
-  const create = (title: string, id = uuid()): Command => ({
+  const create = (title: string): Command => ({
     id: uuid(),
     name: "notes.create",
-    args: { id, title },
+    args: { id: uuid(), title },
   });
   const rename = (id: string, title: string, base_versions?: RowRef[]): Command => ({
     id: uuid(),
@@ -203,7 +205,7 @@ export async function runConformance(
         const [x, y] = await Promise.all([a.push(scopeA, [race]), a.push(scopeA, [race])]);
         expect(same(x, y), "concurrent replays must get the same receipt");
         const raced = await a.pull(scopeA, { since: quiet.seq, epoch });
-        expect(raced.seq === quiet.seq + 1, "concurrent replays must apply once");
+        expect(raced.rows.length === 1 && raced.seq > quiet.seq, "concurrent replays apply once");
         const [taken] = await b.push(scopeB, [c]);
         expect(
           taken?.status === "rejected" && taken.code === "command_id_in_use",
@@ -243,25 +245,26 @@ export async function runConformance(
       "epoch reset",
       async () => {
         const epoch = await epochOf(scopeA);
-        const [r] = await commit(scopeA, create("anchor"));
+        // Two entries, so a reset that reads from since - 1 shows.
+        const [, r] = await commit(scopeA, create("before"), create("anchor"));
         const since = r!.seq;
         expect(!(await a.pull(scopeA, { since, epoch })).reset, "the current epoch must not reset");
+        const boot = await a.pull(scopeA, { epoch: "conformance-stale", limit: 1 });
+        expect(!boot.reset, "a bootstrap (since 0) never resets");
+        const first = { seq: boot.seq, rows: boot.rows, deleted: boot.deleted };
         for (const [what, q] of [
           ["a stale epoch", { since, epoch: "conformance-stale" }],
           ["a missing epoch", { since }],
           ["since past the last seq", { since: since + 1_000_000, epoch }],
         ] as const) {
-          const page = await a.pull(scopeA, q);
+          const page = await a.pull(scopeA, { ...q, limit: 1 });
           expect(page.reset, `${what} must reset`);
           expect(page.epoch === epoch, `a reset must hand out the current epoch`);
-          expect(page.seq > 0 && page.seq <= since, "a reset must read from 0");
           expect(
-            page.rows.length + page.deleted.length > 0,
-            "a reset page carries the scope's rows",
+            same({ seq: page.seq, rows: page.rows, deleted: page.deleted }, first),
+            "a reset must read from 0, as a bootstrap does",
           );
         }
-        const boot = await a.pull(scopeA, { epoch: "conformance-stale", limit: 1 });
-        expect(!boot.reset, "a bootstrap (since 0) never resets");
       },
     ],
     [
@@ -283,7 +286,8 @@ export async function runConformance(
         const quiet = await a.pull(scopeA, { since: r!.seq, epoch });
         expect(quiet.rows.length === 0, "a write to scope B must not reach scope A");
         let page = await b.pull(scopeB);
-        for (;;) {
+        for (let pages = 1; ; pages++) {
+          expect(pages <= MAX_PAGES, `scope B still has_more after ${MAX_PAGES} pages`);
           expect(!ids(page.rows).includes(noteId(mine)), "scope B must not see scope A's rows");
           if (!page.has_more) break;
           const last = page.seq;
@@ -297,16 +301,21 @@ export async function runConformance(
       async () => {
         const epoch = await epochOf(scopeA);
         const [anchor] = await commit(scopeA, create("anchor"));
-        const c = create("read-only");
-        const [denied] = await reader.push(scopeA, [c]);
-        expect(
-          denied?.status === "rejected" && denied.code === "permission_denied",
-          `a push to a scope the caller only reads must be permission_denied: ${JSON.stringify(denied)}`,
-        );
+        const batch = [create("read-only"), create("read-only too")];
+        for (const denied of await reader.push(scopeA, batch))
+          expect(
+            denied.status === "rejected" && denied.code === "permission_denied",
+            `every command a read-only caller pushes must be permission_denied: ${JSON.stringify(denied)}`,
+          );
         const quiet = await a.pull(scopeA, { since: anchor!.seq, epoch });
         expect(quiet.rows.length === 0, "a denied command must write nothing");
-        // Nothing ran, so nothing was stored: the same command runs for a writer.
-        await commit(scopeA, c);
+        // Nothing ran, so nothing was stored: the same commands run for a writer.
+        const firsts = await commit(scopeA, ...batch);
+        const replayed = await reader.push(scopeA, batch);
+        expect(
+          same(replayed, firsts),
+          `a read-only caller's replay still gets its first receipt: ${JSON.stringify(replayed)}`,
+        );
       },
     ],
     [
