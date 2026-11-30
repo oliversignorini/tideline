@@ -78,7 +78,7 @@ A caller who may no longer read the scope at all gets `403 scope_forbidden` (bel
 
 ## Push
 
-`POST {base}/push` with one scope's commands, oldest first: at most 200 commands in at most 1 MiB of body, or `413 batch_too_large`:
+`POST {base}/push` with one scope's commands, oldest first: at most 200 commands in at most 1 MiB of body, or `413 batch_too_large`. A command is too large when a push holding it alone (`{"scope": …, "commands": [it]}` as UTF-8 JSON) is over 1 MiB: splitting can't help it, so the client never sends it and rejects it locally with `command_too_large`. A push of one command that still gets `413` rejects that command the same way.
 
 ```json PushRequest
 {
@@ -131,10 +131,12 @@ The server runs the commands in order, each in its own transaction, and answers 
 ```
 
 - `accepted`: committed. `seq` is the scope's change log position once it committed; a pull that reaches it carries its effects. `result` is what it made, if anything.
-- `rejected`: invalid, and never retried. `code` says why: `unknown_command`, `invalid_args`, `permission_denied`, `command_id_in_use`, `internal_error`, or one of the host app's own.
+- `rejected`: invalid, and never retried. `code` says why: `unknown_command`, `invalid_args`, `permission_denied`, `command_id_in_use`, `internal_error`, `command_too_large` (set by the client, above), or one of the host app's own.
 - `conflicted`: a row in `base_versions` is at another version. Nothing was written. `code` is `version_conflict` or a host app's own; `result.current` may list the rows' current versions. A person decides what happens next.
 
 Every non-accepted receipt has a `code`; `message` is for people. A rejection never fails the batch: the response is `200` with one receipt per command.
+
+**Write access.** Reading a scope does not mean changing it. The server asks the host app's write hook once per push: a caller who may read the scope but not write it gets every command `rejected` with `permission_denied`, and nothing runs; a replay still gets its first receipt. A handler still decides per row, rejecting with the same code.
 
 **Replays.** A command id the server has seen before gets its first receipt back, unchanged, and nothing runs again. Two concurrent replays serialise on the receipt's key, so one applies. An id already used in another scope is `rejected` with `command_id_in_use`, and reveals nothing about the other scope.
 
@@ -160,13 +162,13 @@ A request that fails as a whole gets a non-2xx status and this body:
 { "error": { "code": "scope_forbidden", "message": "You can't read this scope." } }
 ```
 
-| Status | `code`            | Client does                                                                  |
-| ------ | ----------------- | ---------------------------------------------------------------------------- |
-| 400    | `invalid_request` | Reports a client bug; the push's commands become `rejected`, the rest go on. |
-| 401    | `unauthenticated` | Stops syncing until the host app signs in again.                             |
-| 403    | `scope_forbidden` | Drops the scope's local copy; its pending commands become `rejected`.        |
-| 413    | `batch_too_large` | Sends smaller batches.                                                       |
-| 500    | `internal_error`  | Retries with backoff.                                                        |
+| Status | `code`            | Client does                                                                     |
+| ------ | ----------------- | ------------------------------------------------------------------------------- |
+| 400    | `invalid_request` | Reports a client bug; the push's commands become `rejected`, the rest go on.    |
+| 401    | `unauthenticated` | Stops syncing until the host app signs in again.                                |
+| 403    | `scope_forbidden` | Drops the scope's local copy; its pending commands become `rejected`.           |
+| 413    | `batch_too_large` | Sends smaller batches; a lone command becomes `rejected` (`command_too_large`). |
+| 500    | `internal_error`  | Retries with backoff.                                                           |
 
 A network failure, or a 5xx without this body, is retried with backoff like a 500. A failed push leaves its commands `sent`; they go again, and replays answer any that already ran.
 
@@ -183,6 +185,8 @@ stateDiagram-v2
   sent --> rejected: receipt
   sent --> conflicted: receipt
   sent --> rejected: 400 invalid_request
+  queued --> rejected: command_too_large
+  sent --> rejected: 413 on a lone command
   queued --> rejected: 403 scope_forbidden
   sent --> rejected: 403 scope_forbidden
   queued --> superseded: edited or discarded
