@@ -89,4 +89,45 @@ describe("local store", () => {
     expect(notes.all()).toEqual([note("a", "two", 2)]);
     storage.close();
   });
+
+  it("rejects a failed disk write, writes none of it, and keeps memory ahead", async () => {
+    const { storage, store } = await open(freshName());
+    // A function can't be stored in IndexedDB, so this put fails the whole write.
+    const bad = { kind: "note", id: "b", version: 1, data: { f: () => 0 } } as Row;
+
+    await expect(
+      storage.write([
+        { type: "put", store: "rows", key: "note/a", value: note("a", "one") },
+        { type: "put", store: "rows", key: "note/b", value: bad },
+      ]),
+    ).rejects.toThrow();
+    expect(await storage.getAll("rows")).toEqual([]);
+
+    await expect(store.write({ put: [note("a", "one"), bad] })).rejects.toThrow();
+    expect(store.collection("note").get("a")).toEqual(note("a", "one"));
+    expect(await storage.getAll("rows")).toEqual([]);
+    storage.close();
+  });
+
+  it("still tells every subscriber and saves when one subscriber throws", async () => {
+    const { storage, store } = await open(freshName());
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const boom = new Error("boom");
+    const later = vi.fn();
+    store.collection("note").subscribe(() => {
+      throw boom;
+    });
+    store.collection("note").subscribe(later);
+    store.collection("task").subscribe(later);
+
+    const saved = store.write({
+      put: [note("a", "one"), { kind: "task", id: "t", version: 1, data: {} }],
+    });
+    expect(later).toHaveBeenCalledTimes(2);
+    expect(error).toHaveBeenCalledWith(boom);
+    await saved;
+    expect(await storage.getAll("rows")).toHaveLength(2);
+    error.mockRestore();
+    storage.close();
+  });
 });
