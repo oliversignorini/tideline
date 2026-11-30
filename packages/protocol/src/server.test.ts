@@ -39,6 +39,14 @@ beforeEach(() => {
         tx.put("note", args.id as string, { ...note.data, title: args.title });
       },
       "notes.delete": (tx, args) => tx.delete("note", args.id as string),
+      "notes.retitle_twice": (tx, args) => {
+        tx.put("note", args.id as string, { title: "first" });
+        tx.put("note", args.id as string, { title: args.title });
+      },
+      "notes.flicker": (tx, args) => {
+        tx.put("note", args.id as string, { title: "gone" });
+        tx.delete("note", args.id as string);
+      },
       "notes.boom": (tx, args) => {
         tx.put("note", args.id as string, { title: "half" });
         throw new Error("boom");
@@ -49,6 +57,8 @@ beforeEach(() => {
     },
   });
 });
+
+afterEach(() => void vi.restoreAllMocks());
 
 const call = (user: string | null, path: string, init: RequestInit = {}) =>
   server.handle(
@@ -139,6 +149,25 @@ describe("pull", () => {
     expect(page.deleted).toEqual([{ kind: "note", id, version: 2 }]);
     const since = await pull("ann", { scope: "a", since: 1, epoch: "e1" });
     expect(since.deleted).toEqual([{ kind: "note", id, version: 2 }]);
+  });
+
+  it("raises a row's version once per command, however often it writes the row", async () => {
+    const id = await create("a");
+    await push("ann", "a", [cmd("notes.retitle_twice", { id, title: "last" })]);
+    const page = await pull("ann", { scope: "a", since: 1, epoch: "e1" });
+    expect(page.seq).toBe(2);
+    expect(page.rows).toMatchObject([{ id, version: 2, data: { title: "last" } }]);
+  });
+
+  it("logs nothing for a row one command creates and deletes", async () => {
+    await create("a");
+    const [receipt] = await push("ann", "a", [cmd("notes.flicker", { id: randomUUID() })]);
+    expect(receipt).toMatchObject({ status: "accepted", seq: 1 });
+    expect(await pull("ann", { scope: "a", since: 1, epoch: "e1" })).toMatchObject({
+      seq: 1,
+      rows: [],
+      deleted: [],
+    });
   });
 
   it("pages by limit, with has_more and the page's last seq", async () => {
@@ -338,15 +367,39 @@ describe("push", () => {
     expect((await pull("ann", { scope: "a" })).seq).toBe(2);
   });
 
-  it("applies two concurrent replays of one id once, and answers both with its receipt", async () => {
+  it("keeps a committed command's receipt when telling a stream about it fails", async () => {
+    const events = reader(await call("ann", "/stream?scope=a"));
+    await events.event();
+    // The next frame write fails, as on a stream whose client went away mid-write.
+    const encode = TextEncoder.prototype.encode;
+    vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(function (
+      this: TextEncoder,
+      text,
+    ) {
+      if (text?.startsWith("event:")) throw new TypeError("stream closed");
+      return encode.call(this, text);
+    });
     const command = cmd("notes.create", { id: randomUUID(), title: "once" });
-    const [first, second] = await Promise.all([
-      push("ann", "a", [command]),
-      push("ann", "a", [command]),
-    ]);
-    expect(second).toEqual(first);
+    const first = await push("ann", "a", [command]);
+    expect(first).toMatchObject([{ status: "accepted", seq: 1 }]);
+    expect(await push("ann", "a", [command])).toEqual(first);
     expect(runs).toBe(1);
-    expect((await pull("ann", { scope: "a" })).seq).toBe(1);
+    await events.close();
+  });
+
+  it("takes receipts back with a restore: older ones replay, later ones run again", async () => {
+    const early = cmd("notes.create", { id: randomUUID(), title: "early" });
+    const [earlyReceipt] = await push("ann", "a", [early]);
+    const before = server.snapshot("a");
+    const late = cmd("notes.create", { id: randomUUID(), title: "late" });
+    await push("ann", "a", [late]);
+    server.restore("a", before);
+    expect(await push("ann", "a", [early])).toEqual([earlyReceipt]);
+    expect(await push("ann", "a", [late])).toMatchObject([{ status: "accepted", seq: 2 }]);
+    expect(runs).toBe(3);
+    const page = await pull("ann", { scope: "a" });
+    expect(page).toMatchObject({ epoch: "e2", seq: 2 });
+    expect(page.rows.map((r) => r.data.title)).toEqual(["early", "late"]);
   });
 
   it("replays rejected receipts unchanged too", async () => {
