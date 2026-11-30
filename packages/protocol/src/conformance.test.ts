@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { runConformance, type CheckResult } from "./conformance.ts";
-import { createDemoServer, notesCommands } from "./demo.ts";
+import { createDemoServer } from "./demo.ts";
 import { MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_COMMANDS } from "./index.ts";
 import type { ReferenceServer } from "./server.ts";
 
@@ -285,20 +285,20 @@ describe("conformance", () => {
     [
       "an unknown command that rejects its whole batch",
       "unknown command",
-      (s) => async (input, init) => {
-        const req = new Request(input, init);
-        if (!req.url.endsWith("/push")) return s.handle(req);
-        const body = await req.clone().json();
-        const known = (c: { name: string }) => Object.hasOwn(notesCommands, c.name);
-        if (body.commands.every(known)) return s.handle(req);
-        return Response.json({
-          results: body.commands.map((c: { id: string }) => ({
-            id: c.id,
-            status: "rejected",
-            code: "unknown_command",
-          })),
-        });
-      },
+      (s) =>
+        fetcher(s, async (req, res) => {
+          if (!req.url.endsWith("/push") || res.status !== 200) return res;
+          const body = await res.json();
+          const unknown = body.results.some((r: { code?: string }) => r.code === "unknown_command");
+          if (!unknown) return Response.json(body);
+          return Response.json({
+            results: body.results.map(({ id }: { id: string }) => ({
+              id,
+              status: "rejected",
+              code: "unknown_command",
+            })),
+          });
+        }),
     ],
     [
       "an unknown command rejected as invalid_args",
