@@ -208,6 +208,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
         streams.add(sub);
         for (const scope of sub.scopes) sub.send(scope);
         ping = setInterval(() => write(": ping\n\n"), PING_MS);
+        // A stream nobody closed never holds the process open.
+        if (typeof ping === "object") ping.unref();
       },
       cancel() {
         streams.delete(sub!);
