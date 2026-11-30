@@ -497,6 +497,17 @@ describe("push", () => {
     expect((await pull("cat", { scope: "b" })).seq).toBe(0);
   });
 
+  it("runs a denied command once the caller may write, as nothing ran before", async () => {
+    const command = cmd("notes.create", { id: randomUUID(), title: "later" });
+    expect((await push("cat", "b", [command]))[0]?.status).toBe("rejected");
+    WRITES.cat = ["b"];
+    try {
+      expect((await push("cat", "b", [command]))[0]?.status).toBe("accepted");
+    } finally {
+      delete WRITES.cat;
+    }
+  });
+
   it("asks the write hook with the caller and the scope", async () => {
     const canWrite = vi.fn(() => true);
     server = createReferenceServer({
