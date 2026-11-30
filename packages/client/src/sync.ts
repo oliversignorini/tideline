@@ -1,6 +1,7 @@
 // The sync loop (docs/protocol.md, "The outbox" and "Errors"): per scope, push the queued
 // and sent commands, then pull until caught up, then rebuild the view. Runs on open, when the
-// network comes back, on `sync()`, and again with backoff after a failure.
+// network comes back, on `sync()`, on a stream event past its place, and again with backoff
+// after a failure.
 import {
   MAX_PUSH_BYTES,
   MAX_PUSH_COMMANDS,
@@ -9,6 +10,7 @@ import {
   type PushResponse,
   type RowRef,
   type Scope,
+  type StreamEvent,
 } from "@tideline/protocol";
 
 import type { Commands } from "./commands";
@@ -71,6 +73,45 @@ const cursorKey = (scope: Scope) => `cursor:${scope}`;
 const rowKey = ({ kind, id }: RowRef) => `${kind}/${id}`;
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
+/** How often each scope is pulled while the stream is down (docs/protocol.md, "Stream"). */
+const POLL_MS = 30_000;
+
+/** The `seq` events in a server-sent events body. A malformed one is dropped, not fatal. */
+async function* seqEvents(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): AsyncGenerator<StreamEvent> {
+  const reader = body.getReader();
+  // Abort may not reach a body that is already flowing; cancelling the reader always does.
+  signal.addEventListener("abort", () => void reader.cancel().catch(() => {}));
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+      let end: number;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const lines = buffer.slice(0, end).split("\n");
+        buffer = buffer.slice(end + 2);
+        const field = (name: string) =>
+          lines.filter((l) => l.startsWith(`${name}:`)).map((l) => l.slice(name.length + 1).trim());
+        if (field("event")[0] !== "seq") continue;
+        try {
+          const e = JSON.parse(field("data").join("\n")) as StreamEvent;
+          if (typeof e.scope === "string" && Number.isInteger(e.seq) && typeof e.epoch === "string")
+            yield e;
+        } catch {
+          // Dropped: a later event says everything this one did.
+        }
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+}
+
 /** Backoff after `attempt` failures in a row: 1s doubling to 30s, less up to half at random. */
 export const retryDelay = (attempt: number) =>
   Math.min(30_000, 1000 * 2 ** attempt) * (1 - Math.random() / 2);
@@ -85,6 +126,7 @@ export async function openSync({
   commands,
   fetch = (input, init) => globalThis.fetch(input, init),
   network = browserNetwork,
+  live = true,
 }: {
   /** The base URL the adapter's three routes sit under. */
   url: string;
@@ -97,6 +139,8 @@ export async function openSync({
   commands: Commands;
   fetch?: typeof globalThis.fetch;
   network?: Network;
+  /** Listen for other clients' changes: the stream, or polling while it is down. Default true. */
+  live?: boolean;
 }): Promise<Sync> {
   const base = url.replace(/\/$/, "");
   const scopes = new Set(scopeList);
@@ -281,17 +325,62 @@ export async function openSync({
       }));
   }
 
+  // The live stream, after keel's use-job-stream.ts: polling covers only the gap while it is
+  // down. Read over fetch, not EventSource, so the host's headers go with it.
+  let stream: AbortController | undefined;
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let streamAttempt = 0;
+
+  /** Gap detection: an event past this client's place, or in another epoch, means pull. */
+  function poked({ scope, seq, epoch }: StreamEvent) {
+    const cursor = cursors.get(scope);
+    if (scopes.has(scope) && (!cursor || cursor.epoch !== epoch || seq > cursor.seq)) kick();
+  }
+
+  async function listen() {
+    clearTimeout(streamTimer);
+    if (closed || stream || signedOut || !network.online() || !scopes.size) return;
+    const abort = (stream = new AbortController());
+    let status = 0;
+    try {
+      const query = new URLSearchParams([...scopes].map((s) => ["scope", s]));
+      const res = await fetch(`${base}/stream?${query}`, { headers, signal: abort.signal });
+      status = res.status;
+      if (res.ok && res.body) {
+        streamAttempt = 0;
+        clearInterval(pollTimer);
+        pollTimer = undefined;
+        for await (const event of seqEvents(res.body, abort.signal)) poked(event);
+      } else await res.body?.cancel();
+    } catch {
+      // Down: the same as an ended stream.
+    } finally {
+      if (stream === abort) stream = undefined;
+    }
+    // 401: nothing syncs until the host app signs in again (sync() says so).
+    if (closed || status === 401) return;
+    pollTimer ??= setInterval(kick, POLL_MS);
+    streamTimer = setTimeout(() => void listen(), retryDelay(streamAttempt++));
+  }
+
   const kick = () => void sync().catch(() => {});
   const unsubscribe = network.subscribe(() => {
-    if (network.online()) kick();
+    if (!network.online()) return;
+    kick();
+    if (live) void listen();
   });
   kick();
+  if (live) void listen();
 
   return {
     sync,
     close() {
       closed = true;
       clearTimeout(timer);
+      clearTimeout(streamTimer);
+      clearInterval(pollTimer);
+      stream?.abort();
       unsubscribe();
     },
   };
