@@ -21,6 +21,23 @@ async function open(name: string, schemaHash = "h1") {
 }
 
 describe("local store", () => {
+  it("rereads its rows from disk on reload, dropping what disk doesn't have", async () => {
+    const { storage, store } = await open(freshName());
+    await store.write({ put: [note("a", "one"), note("b", "two")] });
+    // Another tab's writes, straight to disk.
+    await storage.write([
+      { type: "delete", store: "rows", key: "note/a" },
+      { type: "put", store: "rows", key: "note/c", value: note("c", "three") },
+    ]);
+    const listener = vi.fn();
+    store.collection("note").subscribe(listener);
+
+    await store.reload();
+    expect(store.collection("note").all()).toEqual([note("b", "two"), note("c", "three")]);
+    expect(listener).toHaveBeenCalled();
+    storage.close();
+  });
+
   it("keeps rows across a reload", async () => {
     const name = freshName();
     const first = await open(name);
