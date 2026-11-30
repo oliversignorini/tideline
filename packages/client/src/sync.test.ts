@@ -340,6 +340,38 @@ describe("sync loop", () => {
     expect(c.requests).toEqual(["GET /pull?scope=a"]);
   });
 
+  it("still backs off when a 400 in one scope comes before a server error in another", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const server = createDemoServer({ canRead: () => true, canWrite: () => true });
+    const net = fakeNetwork();
+    net.set(false);
+    const storage = await openIndexedDbStorage(freshName());
+    const store = await openLocalStore({ storage, schemaHash: "h1" });
+    const outbox = await openOutbox(storage);
+    const commands = openCommands({ store, outbox, appliers });
+    const w = wire(server, net);
+    const sync = await openSync({
+      url: URL_BASE,
+      scopes: ["bad", "a"],
+      headers: { authorization: "Bearer ann" },
+      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network },
+    });
+    opened.push(sync, storage);
+    w.failWith(
+      new Response("<html>Bad request</html>", { status: 400 }),
+      Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 }),
+    );
+    net.set(true, { quiet: true });
+    await expect(sync.sync()).rejects.toMatchObject({ code: "internal_error" });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(w.requests).toEqual([
+      "GET /pull?scope=bad",
+      "GET /pull?scope=a",
+      "GET /pull?scope=bad",
+      "GET /pull?scope=a",
+    ]);
+  });
+
   it("pushes at most 200 commands at a time and halves a batch the server finds too large", async () => {
     const c = await open();
     await c.sync.sync();
