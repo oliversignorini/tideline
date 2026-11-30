@@ -51,8 +51,35 @@ function fakeNetwork() {
 
 type Server = ReturnType<typeof createDemoServer>;
 
+/** A stream the test drives: frames go out with `send`; `drop` ends it and refuses reconnects
+ * until `restore`. */
+function fakeStream() {
+  let up = true;
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  return {
+    respond() {
+      if (!up) return new Response(null, { status: 503 });
+      const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    },
+    send(frame: string) {
+      controller!.enqueue(new TextEncoder().encode(frame));
+    },
+    drop() {
+      up = false;
+      controller!.error(new Error("dropped"));
+    },
+    restore() {
+      up = true;
+    },
+  };
+}
+type FakeStream = ReturnType<typeof fakeStream>;
+const seqFrame = (scope: string, seq: number, epoch: string) =>
+  `event: seq\ndata: ${JSON.stringify({ scope, seq, epoch })}\n\n`;
+
 /** The server as `fetch`, failing like a dropped connection while the network is off. */
-function wire(server: Server, net: ReturnType<typeof fakeNetwork>) {
+function wire(server: Server, net: ReturnType<typeof fakeNetwork>, stream?: FakeStream) {
   const requests: string[] = [];
   let failures: Response[] = [];
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -61,6 +88,7 @@ function wire(server: Server, net: ReturnType<typeof fakeNetwork>) {
     const { pathname, search } = new URL(req.url);
     const sent = req.method === "POST" ? (await req.clone().json()).commands.length : undefined;
     requests.push(`${req.method} ${pathname}${search}${sent === undefined ? "" : ` (${sent})`}`);
+    if (stream && pathname === "/stream") return stream.respond();
     const failure = failures.shift();
     return failure ?? server.handle(req);
   };
@@ -103,15 +131,25 @@ async function open({
   net = fakeNetwork(),
   name = freshName(),
   token = "ann",
-}: { server?: Server; net?: ReturnType<typeof fakeNetwork>; name?: string; token?: string } = {}) {
+  live = false,
+  stream,
+}: {
+  server?: Server;
+  net?: ReturnType<typeof fakeNetwork>;
+  name?: string;
+  token?: string;
+  live?: boolean;
+  stream?: FakeStream;
+} = {}) {
   const storage = await openIndexedDbStorage(name);
   const store = await openLocalStore({ storage, schemaHash: "h1" });
   const outbox = await openOutbox(storage);
   const commands = openCommands({ store, outbox, appliers });
-  const w = wire(server, net);
+  const w = wire(server, net, stream);
   const sync = await openSync({
     url: URL_BASE,
     scopes: ["a"],
+    live,
     headers: token ? { authorization: `Bearer ${token}` } : {},
     storage,
     store,
@@ -256,7 +294,7 @@ describe("sync loop", () => {
       url: URL_BASE,
       scopes: ["broken", "a"],
       headers: { authorization: "Bearer ann" },
-      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network },
+      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network, live: false },
     });
     opened.push(sync, storage);
     w.failWith(Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 }));
@@ -354,7 +392,7 @@ describe("sync loop", () => {
       url: URL_BASE,
       scopes: ["bad", "a"],
       headers: { authorization: "Bearer ann" },
-      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network },
+      ...{ storage, store, outbox, commands, fetch: w.fetch, network: net.network, live: false },
     });
     opened.push(sync, storage);
     w.failWith(
@@ -394,4 +432,98 @@ describe("sync loop", () => {
     ]);
     expect(byId(c.notes.all())).toEqual(await serverRows(c.server));
   }, 20_000);
+});
+
+describe("live stream", () => {
+  it("brings a change made by client A to client B without B polling", async () => {
+    // Polling runs on setInterval: frozen, so only the stream can tell B.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const server = createDemoServer();
+    const a = await open({ server, live: true });
+    const b = await open({ server, live: true });
+    await vi.waitFor(() => expect(b.requests).toContain("GET /stream?scope=a"));
+    await vi.waitFor(() => expect(b.requests).toContain("GET /pull?scope=a"));
+
+    await a.commands.run("a", "notes.create", { id: "n1", title: "Made on A" });
+    await a.sync.sync();
+    await vi.waitFor(() => expect(b.notes.all().map((r) => r.data.title)).toEqual(["Made on A"]));
+    expect(b.requests.filter((r) => r.startsWith("GET /stream"))).toHaveLength(1);
+    expect(byId(b.notes.all())).toEqual(await serverRows(server));
+  });
+
+  it("pulls only when an event is past its own seq or names another epoch", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: "n1", title: "Buy rope" });
+    const stream = fakeStream();
+    const c = await open({ server, live: true, stream });
+    await vi.waitFor(() => expect(c.notes.all()).toHaveLength(1));
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    const pulls = () => c.requests.filter((r) => r.startsWith("GET /pull"));
+    const settled = () => new Promise((r) => setTimeout(r, 50));
+
+    stream.send(": ping\n\n");
+    stream.send(seqFrame("a", 1, "e1")); // already there
+    stream.send(seqFrame("other", 9, "e1")); // not a scope it syncs
+    stream.send("event: seq\ndata: {not json\n\n"); // dropped, not fatal
+    await settled();
+    expect(pulls()).toEqual(["GET /pull?scope=a"]);
+
+    await elsewhere(server, "notes.create", { id: "n2", title: "Fix the gate" });
+    stream.send(seqFrame("a", 2, "e1"));
+    await vi.waitFor(() => expect(c.notes.all()).toHaveLength(2));
+    expect(pulls()).toEqual(["GET /pull?scope=a", "GET /pull?scope=a&since=1&epoch=e1"]);
+
+    stream.send(seqFrame("a", 2, "e2"));
+    await vi.waitFor(() => expect(pulls()).toHaveLength(3));
+  });
+
+  it("polls every 30 seconds while the stream is down and stops once it is back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stream = fakeStream();
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() =>
+      expect(c.requests).toEqual(["GET /pull?scope=a", "GET /stream?scope=a"]),
+    );
+    const count = (prefix: string) => c.requests.filter((r) => r.startsWith(prefix)).length;
+
+    stream.drop();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(count("GET /pull")).toBe(1);
+    expect(count("GET /stream")).toBeGreaterThan(2); // retried with backoff
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(count("GET /pull")).toBe(2);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(count("GET /pull")).toBe(3);
+
+    stream.restore();
+    await vi.advanceTimersByTimeAsync(30_000); // the longest backoff
+    const streams = count("GET /stream");
+    const pulls = count("GET /pull");
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(count("GET /stream")).toBe(streams);
+    expect(count("GET /pull")).toBe(pulls);
+  });
+
+  it("closes the stream when the loop closes", async () => {
+    const stream = fakeStream();
+    const cancelled = vi.fn();
+    const respond = stream.respond;
+    stream.respond = () => {
+      const res = respond();
+      const reader = res.body!.getReader();
+      const body = new ReadableStream<Uint8Array>({
+        pull: async (ctl) => {
+          const { done, value } = await reader.read();
+          if (done) ctl.close();
+          else ctl.enqueue(value);
+        },
+        cancel: cancelled,
+      });
+      return new Response(body, { headers: res.headers });
+    };
+    const c = await open({ live: true, stream });
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    c.sync.close();
+    await vi.waitFor(() => expect(cancelled).toHaveBeenCalled());
+  });
 });
