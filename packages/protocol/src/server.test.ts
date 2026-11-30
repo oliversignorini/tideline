@@ -30,9 +30,9 @@ vi.mock("node:http", async (importOriginal) => {
   return { ...http, createServer };
 });
 
-// ann reads scopes a and b; bob reads b only; ann writes a only.
-const READS: Record<string, string[]> = { ann: ["a", "b"], bob: ["b"] };
-const WRITES: Record<string, string[]> = { ann: ["a"] };
+// ann reads and writes scopes a and b; bob reads and writes b only; cat only reads b.
+const READS: Record<string, string[]> = { ann: ["a", "b"], bob: ["b"], cat: ["b"] };
+const WRITES: Record<string, string[]> = { ann: ["a", "b"], bob: ["b"] };
 let runs = 0;
 let server: ReferenceServer;
 
@@ -490,13 +490,11 @@ describe("push", () => {
 
   it("rejects every command with permission_denied when the caller may read but not write", async () => {
     const first = cmd("notes.create", { id: randomUUID(), title: "mine" });
-    const results = await push("ann", "b", [first, cmd("notes.mine", {})]);
-    expect(results.map((r) => [r.status, r.code])).toEqual([
-      ["rejected", "permission_denied"],
-      ["rejected", "permission_denied"],
-    ]);
+    const results = await push("cat", "b", [first, cmd("notes.mine", {})]);
+    const denied = { status: "rejected", code: "permission_denied" };
+    expect(results).toMatchObject([denied, denied]);
     expect(runs).toBe(0);
-    expect((await pull("ann", { scope: "b" })).seq).toBe(0);
+    expect((await pull("cat", { scope: "b" })).seq).toBe(0);
   });
 
   it("asks the write hook with the caller and the scope", async () => {
@@ -518,7 +516,7 @@ describe("push", () => {
     try {
       expect(await push("ann", "a", [command])).toEqual([first]);
     } finally {
-      WRITES.ann = ["a"];
+      WRITES.ann = ["a", "b"];
     }
   });
 

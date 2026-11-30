@@ -15,7 +15,11 @@ import type {
   Scope,
   StreamEvent,
 } from "./index";
-import { schema } from "./index";
+import {
+  MAX_PUSH_BYTES as MAX_BODY_BYTES,
+  MAX_PUSH_COMMANDS as MAX_COMMANDS,
+  schema,
+} from "./index";
 
 /** Thrown by a command handler to answer `rejected` (or `conflicted`) with the host app's own code. */
 export class CommandError extends Error {
@@ -47,6 +51,8 @@ export interface ReferenceServerOptions {
   authenticate(req: Request): string | null;
   /** The host app's scope hook: may this caller read (and so sync) this scope? */
   canRead(user: string, scope: Scope): boolean;
+  /** The host app's write hook: may this caller push commands to this scope? Handlers still check rows. */
+  canWrite(user: string, scope: Scope): boolean;
   commands: Record<string, CommandHandler>;
 }
 
@@ -85,8 +91,6 @@ interface StreamSub {
   /** Drops the sub and stops its pings. */
   close(): void;
 }
-const MAX_COMMANDS = 200;
-const MAX_BODY_BYTES = 1024 * 1024;
 
 const ajv = new Ajv2020({ allErrors: true });
 ajv.addSchema(schema);
@@ -153,7 +157,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     return { scope: q.scope, seq, epoch: s.epoch, has_more: seq < last, reset, rows, deleted };
   }
 
-  function execute(user: string, scope: Scope, c: Command): Receipt {
+  function execute(user: string, scope: Scope, c: Command, writable: boolean): Receipt {
+    if (!writable) return { id: c.id, status: "rejected", code: "permission_denied" };
     const handler = Object.hasOwn(options.commands, c.name) ? options.commands[c.name] : undefined;
     if (!handler) return { id: c.id, status: "rejected", code: "unknown_command" };
     const s = state(scope);
@@ -206,7 +211,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     return { id: c.id, status: "accepted", seq: s.log.length, ...(result && { result }) };
   }
 
-  function run(user: string, scope: Scope, c: Command): Receipt {
+  function run(user: string, scope: Scope, c: Command, writable: boolean): Receipt {
     for (const [other, { receipts }] of scopes) {
       const seen = receipts.get(c.id);
       if (seen)
@@ -214,7 +219,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     }
     const s = state(scope);
     const last = s.log.length;
-    const receipt = execute(user, scope, c);
+    const receipt = execute(user, scope, c, writable);
     // Stored with the commit, before anyone is told: a command that committed always replays.
     s.receipts.set(c.id, receipt);
     if (s.log.length > last) moved(scope);
@@ -294,7 +299,10 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       if (!isPushRequest(body)) return invalid("push body");
       const push = body as PushRequest;
       if (!options.canRead(user, push.scope)) return forbidden();
-      return Response.json({ results: push.commands.map((c) => run(user, push.scope, c)) });
+      const writable = options.canWrite(user, push.scope);
+      return Response.json({
+        results: push.commands.map((c) => run(user, push.scope, c, writable)),
+      });
     }
 
     const scopeList = url.searchParams.getAll("scope");
