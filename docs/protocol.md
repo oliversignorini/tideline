@@ -78,7 +78,7 @@ A caller who may no longer read the scope at all gets `403 scope_forbidden` (bel
 
 ## Push
 
-`POST {base}/push` with one scope's commands, oldest first, at most 200:
+`POST {base}/push` with one scope's commands, oldest first: at most 200 commands in at most 1 MiB of body, or `413 batch_too_large`:
 
 ```json PushRequest
 {
