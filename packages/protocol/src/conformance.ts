@@ -2,7 +2,7 @@
 import { Ajv2020 } from "ajv/dist/2020.js";
 
 import type { Command, PullResponse, Receipt, RowRef, StreamEvent } from "./index.ts";
-import { schema } from "./index.ts";
+import { MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_COMMANDS, schema } from "./index.ts";
 
 export interface ConformanceOptions {
   /** Defaults to the global fetch; tests pass a server's handler. */
@@ -38,7 +38,7 @@ function expect(ok: unknown, message: string): asserts ok {
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const uuid = () => crypto.randomUUID();
-/** Pages of 2000 before a pull that keeps saying has_more counts as a hang. */
+/** Pages of MAX_PULL_LIMIT before a pull that keeps saying has_more counts as a hang. */
 const MAX_PAGES = 1000;
 
 export async function runConformance(
@@ -116,6 +116,7 @@ export async function runConformance(
   const ids = (refs: RowRef[]) => refs.map((r) => r.id);
 
   async function expectError(res: Response, status: number, code: string) {
+    if (res.status !== status) await res.body?.cancel();
     expect(res.status === status, `expected ${status} ${code}, got ${res.status}`);
     const body = valid<{ error: { code: string } }>("ErrorResponse", await res.json());
     expect(body.error.code === code, `expected ${code}, got ${body.error.code}`);
@@ -291,7 +292,7 @@ export async function runConformance(
           expect(!ids(page.rows).includes(noteId(mine)), "scope B must not see scope A's rows");
           if (!page.has_more) break;
           const last = page.seq;
-          page = await b.pull(scopeB, { since: last, epoch: page.epoch, limit: 2000 });
+          page = await b.pull(scopeB, { since: last, epoch: page.epoch, limit: MAX_PULL_LIMIT });
           expect(page.seq > last, "has_more must mean the next page moves seq");
         }
       },
@@ -315,6 +316,57 @@ export async function runConformance(
         expect(
           same(replayed, firsts),
           `a read-only caller's replay still gets its first receipt: ${JSON.stringify(replayed)}`,
+        );
+      },
+    ],
+    [
+      "batch too large",
+      async () => {
+        const many = Array.from({ length: MAX_PUSH_COMMANDS + 1 }, () => create("many"));
+        await expectError(await a.pushRaw(scopeA, many), 413, "batch_too_large");
+        const big = create("x".repeat(MAX_PUSH_BYTES));
+        await expectError(await a.pushRaw(scopeA, [big]), 413, "batch_too_large");
+      },
+    ],
+    [
+      "invalid input",
+      async () => {
+        await expectError(await a.pullRaw(scopeA, { since: "x" }), 400, "invalid_request");
+        const nameless = { scope: scopeA, commands: [{ id: uuid(), args: {} }] };
+        const res = await a.call("/push", { method: "POST", body: JSON.stringify(nameless) });
+        await expectError(res, 400, "invalid_request");
+        await expectError(await a.call("/stream"), 400, "invalid_request");
+      },
+    ],
+    [
+      "unknown command",
+      async () => {
+        const [before, after] = [create("before"), create("after")];
+        const unknown = { id: uuid(), name: "conformance.no_such_command", args: {} };
+        const [r1, r2, r3] = await a.push(scopeA, [before, unknown, after]);
+        expect(
+          r2?.status === "rejected" && r2.code === "unknown_command",
+          `a command the app doesn't have must be rejected unknown_command: ${JSON.stringify(r2)}`,
+        );
+        accepted(r1);
+        accepted(r3);
+      },
+    ],
+    [
+      "limit cap",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [anchor] = await commit(scopeA, create("anchor"));
+        for (let left = MAX_PULL_LIMIT + 1; left > 0; left -= MAX_PUSH_COMMANDS)
+          await commit(
+            scopeA,
+            ...Array.from({ length: Math.min(left, MAX_PUSH_COMMANDS) }, () => create("cap")),
+          );
+        const page = await a.pull(scopeA, { since: anchor!.seq, epoch, limit: MAX_PULL_LIMIT * 2 });
+        const got = page.rows.length + page.deleted.length;
+        expect(
+          got <= MAX_PULL_LIMIT && page.has_more,
+          `a pull asking for more than ${MAX_PULL_LIMIT} must get at most ${MAX_PULL_LIMIT}: ${got}`,
         );
       },
     ],

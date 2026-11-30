@@ -15,7 +15,7 @@ import type {
   Scope,
   StreamEvent,
 } from "./index.ts";
-import { MAX_PUSH_BYTES, MAX_PUSH_COMMANDS, schema } from "./index.ts";
+import { MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_COMMANDS, schema } from "./index.ts";
 
 /** Thrown by a command handler to answer `rejected` (or `conflicted`) with the host app's own code. */
 export class CommandError extends Error {
@@ -274,6 +274,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       const q: Record<string, unknown> = {};
       for (const [k, v] of url.searchParams)
         q[k] = (k === "since" || k === "limit") && /^\d+$/.test(v) ? Number(v) : v;
+      if (typeof q.limit === "number") q.limit = Math.min(q.limit, MAX_PULL_LIMIT);
       if (!isPullQuery(q)) return invalid("pull query");
       const query = q as unknown as PullQuery;
       if (!options.canRead(user, query.scope)) return forbidden();

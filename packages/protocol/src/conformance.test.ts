@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { runConformance, type CheckResult } from "./conformance.ts";
 import { createDemoServer } from "./demo.ts";
+import { MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_COMMANDS } from "./index.ts";
 import type { ReferenceServer } from "./server.ts";
 
 const BASE = "http://demo";
@@ -29,6 +30,12 @@ const editPull =
     return Response.json(body);
   };
 
+/** Answers a 400 on `path` with a 500, as an adapter that crashes on bad input would. */
+const crashOn400 = (path: string) => async (req: Request, res: Response) =>
+  new URL(req.url).pathname.endsWith(path) && res.status === 400
+    ? Response.json({ error: { code: "internal_error", message: "boom" } }, { status: 500 })
+    : res;
+
 describe("conformance", () => {
   it("passes against the reference server", async () => {
     const results = await runConformance(BASE, { fetch: fetcher(createDemoServer()) });
@@ -42,6 +49,10 @@ describe("conformance", () => {
       "epoch reset",
       "scope isolation",
       "write permission",
+      "batch too large",
+      "invalid input",
+      "unknown command",
+      "limit cap",
       "stream poke",
     ]);
   });
@@ -226,6 +237,104 @@ describe("conformance", () => {
       "an adapter that skips the write hook",
       "write permission",
       () => fetcher(createDemoServer({ canWrite: () => true })),
+    ],
+    [
+      "a push that runs every command of an oversized batch",
+      "batch too large",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        if (!req.url.endsWith("/push")) return s.handle(req);
+        const body = await req.json();
+        const results = [];
+        for (let i = 0; i < body.commands.length; i += MAX_PUSH_COMMANDS) {
+          const commands = body.commands.slice(i, i + MAX_PUSH_COMMANDS);
+          const res = await s.handle(
+            new Request(req.url, { ...init, body: JSON.stringify({ ...body, commands }) }),
+          );
+          if (res.status !== 200) return res;
+          results.push(...(await res.json()).results);
+        }
+        return Response.json({ results });
+      },
+    ],
+    [
+      "a push over the byte limit answered 400",
+      "batch too large",
+      (s) =>
+        fetcher(s, async (req, res) =>
+          res.status === 413 && (await req.text()).length > MAX_PUSH_BYTES
+            ? Response.json({ error: { code: "invalid_request", message: "x" } }, { status: 400 })
+            : res,
+        ),
+    ],
+    [
+      "a pull that crashes on a malformed query",
+      "invalid input",
+      (s) => fetcher(s, crashOn400("/pull")),
+    ],
+    [
+      "a push that crashes on a malformed body",
+      "invalid input",
+      (s) => fetcher(s, crashOn400("/push")),
+    ],
+    [
+      "a stream that crashes on a malformed query",
+      "invalid input",
+      (s) => fetcher(s, crashOn400("/stream")),
+    ],
+    [
+      "an unknown command that rejects its whole batch",
+      "unknown command",
+      (s) =>
+        fetcher(s, async (req, res) => {
+          if (!req.url.endsWith("/push") || res.status !== 200) return res;
+          const body = await res.json();
+          const unknown = body.results.some((r: { code?: string }) => r.code === "unknown_command");
+          if (!unknown) return Response.json(body);
+          return Response.json({
+            results: body.results.map(({ id }: { id: string }) => ({
+              id,
+              status: "rejected",
+              code: "unknown_command",
+            })),
+          });
+        }),
+    ],
+    [
+      "an unknown command rejected as invalid_args",
+      "unknown command",
+      (s) =>
+        fetcher(s, async (req, res) => {
+          if (!req.url.endsWith("/push") || res.status !== 200) return res;
+          const body = await res.json();
+          for (const r of body.results) if (r.code === "unknown_command") r.code = "invalid_args";
+          return Response.json(body);
+        }),
+    ],
+    [
+      "a pull that ignores the limit cap",
+      "limit cap",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        const url = new URL(req.url);
+        if (
+          !url.pathname.endsWith("/pull") ||
+          Number(url.searchParams.get("limit")) <= MAX_PULL_LIMIT
+        )
+          return s.handle(req);
+        // Every page up to the end, as one answer.
+        url.searchParams.set("limit", String(MAX_PULL_LIMIT));
+        let page = await (await s.handle(new Request(url, req))).json();
+        const all = { ...page, rows: [...page.rows], deleted: [...page.deleted] };
+        while (page.has_more) {
+          url.searchParams.set("since", String(page.seq));
+          page = await (await s.handle(new Request(url, req))).json();
+          all.rows.push(...page.rows);
+          all.deleted.push(...page.deleted);
+          Object.assign(all, { seq: page.seq, has_more: false });
+        }
+        return Response.json(all);
+      },
     ],
     [
       "a stream that only sends its opening event",

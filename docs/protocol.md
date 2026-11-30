@@ -21,7 +21,7 @@ All bodies are JSON (`snake_case` keys). All three routes sit under one base URL
 { "scope": "org_7f3a", "since": 41, "epoch": "e1", "limit": 500 }
 ```
 
-`since` defaults to 0 (a bootstrap: everything), `limit` to 500 (at most 2000). Leave out `epoch` on a bootstrap.
+`since` defaults to 0 (a bootstrap: everything), `limit` to 500. A `limit` over 2000 is read as 2000. Leave out `epoch` on a bootstrap.
 
 The server reads the change log after `since`, at most `limit` entries, and answers with the current state of each row they name. A row changed several times appears once. A row that no longer exists is in `deleted`. v1 has no per-row visibility: when who may see what changes, the scope's epoch moves and the client starts over (below).
 
@@ -205,7 +205,7 @@ stateDiagram-v2
 
 ## Conformance
 
-`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, stream poke (one event per scope on a two-scope stream). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
+`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, batch too large (`413 batch_too_large` for a push over 200 commands and for one over 1 MiB), invalid input (`400 invalid_request` for a malformed pull query, push body and stream query), unknown command (a command name the app doesn't have is `rejected` with `unknown_command`, and the rest of its push still runs), limit cap (a pull asking for more than 2000 entries gets at most 2000), stream poke (one event per scope on a two-scope stream). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
 
 - **Three users**, as `authorization` header values: `TIDELINE_AUTH_A` (default `Bearer ann`), `TIDELINE_AUTH_B` (default `Bearer bob`) and `TIDELINE_AUTH_READER` (default `Bearer cat`). User A reads and writes scope `TIDELINE_SCOPE_A` (default `a`) and not scope B; user B reads and writes `TIDELINE_SCOPE_B` (default `b`) and not scope A; the reader reads both and writes neither.
 - **A `note` kind** with three commands, none with base-version rules of its own: `notes.create {id, title}` writes `{title}` and returns `{id}`; `notes.rename {id, title}` sets the title, or rejects `not_found`; `notes.delete {id}` deletes it.

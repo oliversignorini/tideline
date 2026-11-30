@@ -206,10 +206,13 @@ describe("pull", () => {
     expect(last).toMatchObject({ seq: 5, has_more: false });
   });
 
-  it("defaults limit to 500 and refuses more than 2000", async () => {
-    for (let i = 0; i < 501; i++) await create("a", `n${i}`);
+  it("defaults limit to 500 and caps it at 2000", async () => {
+    for (let i = 0; i < 2001; i++) await create("a", `n${i}`);
     expect(await pull("ann", { scope: "a" })).toMatchObject({ seq: 500, has_more: true });
-    await expectError(await call("ann", "/pull?scope=a&limit=2001"), 400, "invalid_request");
+    expect(await pull("ann", { scope: "a", limit: 5000 })).toMatchObject({
+      seq: 2000,
+      has_more: true,
+    });
   });
 
   it("keeps seq and rows per scope", async () => {
