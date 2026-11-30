@@ -76,21 +76,32 @@ const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)
 /** How often each scope is pulled while the stream is down (docs/protocol.md, "Stream"). */
 const POLL_MS = 30_000;
 
-/** The `seq` events in a server-sent events body. A malformed one is dropped, not fatal. */
+/** A stream silent this long is dead: the server pings at least every 30 seconds. */
+const IDLE_MS = 45_000;
+
+/** The `seq` events in a server-sent events body. A malformed one is dropped, not fatal.
+ * Ends when nothing, not even a ping, arrives for IDLE_MS. */
 async function* seqEvents(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
   const reader = body.getReader();
   // Abort may not reach a body that is already flowing; cancelling the reader always does.
-  signal.addEventListener("abort", () => void reader.cancel().catch(() => {}));
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", cancel);
+  let idle: ReturnType<typeof setTimeout> | undefined;
   const decoder = new TextDecoder();
   let buffer = "";
+  let cr = ""; // a trailing \r waits for the next chunk: it may be half of \r\n
   try {
     for (;;) {
+      clearTimeout(idle);
+      idle = setTimeout(cancel, IDLE_MS);
       const { done, value } = await reader.read();
       if (done) return;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+      const text = cr + decoder.decode(value, { stream: true });
+      cr = text.endsWith("\r") ? "\r" : "";
+      buffer += text.slice(0, text.length - cr.length).replace(/\r\n?/g, "\n");
       let end: number;
       while ((end = buffer.indexOf("\n\n")) >= 0) {
         const lines = buffer.slice(0, end).split("\n");
@@ -108,7 +119,8 @@ async function* seqEvents(
       }
     }
   } finally {
-    reader.cancel().catch(() => {});
+    clearTimeout(idle);
+    cancel();
   }
 }
 
@@ -339,27 +351,31 @@ export async function openSync({
   }
 
   async function listen() {
+    if (closed || stream || signedOut || !scopes.size) return;
     clearTimeout(streamTimer);
-    if (closed || stream || signedOut || !network.online() || !scopes.size) return;
     const abort = (stream = new AbortController());
-    let status = 0;
     try {
       const query = new URLSearchParams([...scopes].map((s) => ["scope", s]));
-      const res = await fetch(`${base}/stream?${query}`, { headers, signal: abort.signal });
-      status = res.status;
+      const res = await fetch(`${base}/stream?${query}`, {
+        headers: { ...headers, accept: "text/event-stream" },
+        cache: "no-store",
+        signal: abort.signal,
+      });
       if (res.ok && res.body) {
-        streamAttempt = 0;
-        clearInterval(pollTimer);
-        pollTimer = undefined;
-        for await (const event of seqEvents(res.body, abort.signal)) poked(event);
+        for await (const event of seqEvents(res.body, abort.signal)) {
+          // Live only once it has said something: a body that opens and ends at once is down.
+          streamAttempt = 0;
+          clearInterval(pollTimer);
+          pollTimer = undefined;
+          poked(event);
+        }
       } else await res.body?.cancel();
     } catch {
       // Down: the same as an ended stream.
     } finally {
       if (stream === abort) stream = undefined;
     }
-    // 401: nothing syncs until the host app signs in again (sync() says so).
-    if (closed || status === 401) return;
+    if (closed) return;
     pollTimer ??= setInterval(kick, POLL_MS);
     streamTimer = setTimeout(() => void listen(), retryDelay(streamAttempt++));
   }
