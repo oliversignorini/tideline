@@ -1,8 +1,11 @@
 export { openIndexedDbStorage } from "./storage";
 export type { Storage, StorageOp, StoreName } from "./storage";
 export { openLocalStore } from "./store";
-export type { Collection, LocalStore } from "./store";
+export type { Collection, LocalStore, Pending } from "./store";
+export { openCommands } from "./commands";
+export type { Applier, ApplierTx, Commands } from "./commands";
 export {
+  acknowledge,
   applyReceipts,
   counts,
   discard,

@@ -12,10 +12,18 @@ export interface Collection {
   subscribe(listener: () => void): () => void;
 }
 
+/** Pending commands' local effects, by kind then id; null hides a synced row. */
+export type Pending = ReadonlyMap<string, ReadonlyMap<string, Row | null>>;
+
 export interface LocalStore {
+  /** What the app reads: synced rows with the pending effects on top. */
   collection(kind: string): Collection;
-  /** Shows at once; the promise settles when the write is on disk. */
+  /** Writes synced rows (server state). Shows at once; the promise settles when the write is on disk. */
   write(change: { put?: Row[]; delete?: RowRef[] }): Promise<void>;
+  /** A synced row, without pending effects. */
+  synced(kind: string, id: string): Row | undefined;
+  /** Replaces every pending effect. Memory only: the outbox is what survives a reload. */
+  setPending(pending: Pending): void;
 }
 
 const rowKey = (kind: string, id: string) => `${kind}/${id}`;
@@ -41,7 +49,12 @@ export async function openLocalStore({
 
   const kinds = new Map<
     string,
-    { rows: Map<string, Row>; snapshot?: Row[]; listeners: Set<() => void> }
+    {
+      rows: Map<string, Row>;
+      pending?: ReadonlyMap<string, Row | null>;
+      snapshot?: Row[];
+      listeners: Set<() => void>;
+    }
   >();
   const kindOf = (kind: string) => {
     let entry = kinds.get(kind);
@@ -52,14 +65,37 @@ export async function openLocalStore({
 
   const collections = new Map<string, Collection>();
 
+  const changed = (kinds: Iterable<string>) => {
+    for (const kind of kinds) {
+      const entry = kindOf(kind);
+      entry.snapshot = undefined;
+      for (const listener of entry.listeners) {
+        // One broken subscriber must not hide the change from the rest or lose a save.
+        try {
+          listener();
+        } catch (error) {
+          console.error(error);
+        }
+      }
+    }
+  };
+
   return {
     collection(kind) {
       let collection = collections.get(kind);
       if (!collection) {
         const entry = kindOf(kind);
         collection = {
-          get: (id) => entry.rows.get(id),
-          all: () => (entry.snapshot ??= [...entry.rows.values()]),
+          get(id) {
+            const pending = entry.pending?.get(id);
+            return pending === undefined ? entry.rows.get(id) : (pending ?? undefined);
+          },
+          all() {
+            if (entry.snapshot) return entry.snapshot;
+            const merged = new Map<string, Row | null>(entry.rows);
+            for (const [id, row] of entry.pending ?? []) merged.set(id, row);
+            return (entry.snapshot = [...merged.values()].filter((row) => row !== null));
+          },
           subscribe(listener) {
             entry.listeners.add(listener);
             return () => entry.listeners.delete(listener);
@@ -84,19 +120,20 @@ export async function openLocalStore({
         touched.add(kind);
       }
       const saved = storage.write(ops);
-      for (const kind of touched) {
-        const entry = kindOf(kind);
-        entry.snapshot = undefined;
-        for (const listener of entry.listeners) {
-          // One broken subscriber must not hide the change from the rest or lose `saved`.
-          try {
-            listener();
-          } catch (error) {
-            console.error(error);
-          }
-        }
-      }
+      changed(touched);
       return saved;
+    },
+
+    synced: (kind, id) => kinds.get(kind)?.rows.get(id),
+
+    setPending(pending) {
+      const touched = new Set(pending.keys());
+      for (const [kind, entry] of kinds) {
+        if (entry.pending?.size) touched.add(kind);
+        entry.pending = undefined;
+      }
+      for (const [kind, rows] of pending) kindOf(kind).pending = rows;
+      changed(touched);
     },
   };
 }
