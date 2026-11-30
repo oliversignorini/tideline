@@ -207,10 +207,20 @@ describe("epoch and reset", () => {
     const before = server.snapshot("a");
     await create("a", "lost");
     await create("a", "lost too");
-    server.restore("a", before);
+    server.restore("a", before, { keepEpoch: true });
     const page = await pull("ann", { scope: "a", since: 3, epoch: "e1" });
     expect(page).toMatchObject({ reset: true, seq: 1 });
     expect(page.rows.map((r) => r.id)).toEqual([kept]);
+  });
+
+  it("moves the epoch on a restore, so a client past the restored point starts over", async () => {
+    const kept = await create("a", "kept");
+    const before = server.snapshot("a");
+    await push("ann", "a", [cmd("notes.rename", { id: kept, title: "rolled back" })]);
+    server.restore("a", before);
+    const page = await pull("ann", { scope: "a", since: 1, epoch: "e1" });
+    expect(page).toMatchObject({ reset: true, epoch: "e2", seq: 1 });
+    expect(page.rows).toMatchObject([{ id: kept, data: { title: "kept" } }]);
   });
 });
 
@@ -328,6 +338,17 @@ describe("push", () => {
     expect((await pull("ann", { scope: "a" })).seq).toBe(2);
   });
 
+  it("applies two concurrent replays of one id once, and answers both with its receipt", async () => {
+    const command = cmd("notes.create", { id: randomUUID(), title: "once" });
+    const [first, second] = await Promise.all([
+      push("ann", "a", [command]),
+      push("ann", "a", [command]),
+    ]);
+    expect(second).toEqual(first);
+    expect(runs).toBe(1);
+    expect((await pull("ann", { scope: "a" })).seq).toBe(1);
+  });
+
   it("replays rejected receipts unchanged too", async () => {
     const command = cmd("notes.create", { id: randomUUID() });
     const first = await push("ann", "a", [command]);
@@ -425,7 +446,7 @@ describe("stream", () => {
     await create("a");
     await events.event();
     server.restore("a", before);
-    expect(await events.event()).toEqual({ scope: "a", seq: 1, epoch: "e2" });
+    expect(await events.event()).toEqual({ scope: "a", seq: 1, epoch: "e3" });
     await events.close();
   });
 
@@ -455,6 +476,24 @@ describe("stream", () => {
     await expectError(await call("ann", "/stream"), 400, "invalid_request");
     await expectError(await call(null, "/stream?scope=b"), 401, "unauthenticated");
     await expectError(await call("bob", "/stream?scope=b&scope=a"), 403, "scope_forbidden");
+  });
+});
+
+describe("errors", () => {
+  it("answers 500 internal_error with an ErrorResponse when a host hook throws", async () => {
+    server = createReferenceServer({
+      authenticate: () => "ann",
+      canRead: () => {
+        throw new Error("database down");
+      },
+      commands: {},
+    });
+    await expectError(await call("ann", "/pull?scope=a"), 500, "internal_error");
+    await expectError(
+      await rawPush("ann", { scope: "a", commands: [cmd("notes.create", {})] }),
+      500,
+      "internal_error",
+    );
   });
 });
 
