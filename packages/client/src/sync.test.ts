@@ -58,7 +58,9 @@ function wire(server: Server, net: ReturnType<typeof fakeNetwork>) {
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     if (!net.network.online()) throw new TypeError("Failed to fetch");
     const req = new Request(input, init);
-    requests.push(`${req.method} ${new URL(req.url).pathname}${new URL(req.url).search}`);
+    const { pathname, search } = new URL(req.url);
+    const sent = req.method === "POST" ? (await req.clone().json()).commands.length : undefined;
+    requests.push(`${req.method} ${pathname}${search}${sent === undefined ? "" : ` (${sent})`}`);
     const failure = failures.shift();
     return failure ?? server.handle(req);
   };
@@ -311,4 +313,49 @@ describe("sync loop", () => {
     expect(c.notes.all()).toEqual([]);
     expect(c.requests.filter((r) => r.startsWith("POST"))).toHaveLength(1);
   });
+
+  it("rejects a push answered by a 400 without the error body", async () => {
+    const c = await open();
+    await c.sync.sync();
+    c.net.set(false);
+    c.failWith(new Response("<html>Bad request</html>", { status: 400 }));
+    await c.commands.run("a", "notes.create", { id: "n1", title: "Refused" });
+    c.net.set(true);
+    await vi.waitFor(() =>
+      expect(c.outbox.all().map((e) => [e.state, e.code])).toEqual([
+        ["rejected", "invalid_request"],
+      ]),
+    );
+  });
+
+  it("does not retry a pull the server refuses as malformed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const net = fakeNetwork();
+    net.set(false);
+    const c = await open({ net });
+    c.failWith(new Response("<html>Bad request</html>", { status: 400 }));
+    net.set(true, { quiet: true });
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "invalid_request" });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(c.requests).toEqual(["GET /pull?scope=a"]);
+  });
+
+  it("pushes at most 200 commands at a time and halves a batch the server finds too large", async () => {
+    const c = await open();
+    await c.sync.sync();
+    c.net.set(false);
+    for (let i = 0; i < 201; i++)
+      await c.commands.run("a", "notes.create", { id: `n${i}`, title: `Note ${i}` });
+    c.failWith(Response.json({ error: { code: "batch_too_large", message: "x" } }, { status: 413 }));
+    const before = c.requests.length;
+    c.net.set(true);
+    await vi.waitFor(() => expect(c.outbox.all()).toEqual([]), { timeout: 10_000 });
+    expect(c.requests.slice(before).filter((r) => r.startsWith("POST"))).toEqual([
+      "POST /push (200)", // answered 413
+      "POST /push (100)",
+      "POST /push (100)",
+      "POST /push (1)",
+    ]);
+    expect(byId(c.notes.all())).toEqual(await serverRows(c.server));
+  }, 20_000);
 });
