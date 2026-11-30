@@ -95,6 +95,12 @@ describe("a command's life in the outbox", () => {
     expect(ids(sendable(queue))).toEqual(["a"]);
   });
 
+  it.each(["queued", "accepted"] as const)("ignores a receipt for a %s command", (state) => {
+    const queue = [entry("a", state)];
+
+    expect(applyReceipts(queue, [failed("a", "rejected", "x")])[0]!.state).toBe(state);
+  });
+
   it("ignores a receipt for a command already superseded", () => {
     const queue = [entry("a", "superseded")];
 
