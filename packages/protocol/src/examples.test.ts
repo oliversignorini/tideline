@@ -82,6 +82,11 @@ describe("schema", () => {
     expect(validate("PullQuery", { scope: "s", since: 3, epoch: "" })).not.toBeNull();
   });
 
+  it("accepts a limit over the cap, which the server clamps", () => {
+    expect(validate("PullQuery", { scope: "s", limit: 4000 })).toBeNull();
+    expect(validate("PullQuery", { scope: "s", limit: 0 })).not.toBeNull();
+  });
+
   it("rejects unknown fields on a pull response", () => {
     const page = { scope: "s", seq: 0, epoch: "e", has_more: false, reset: false };
     expect(validate("PullResponse", { ...page, rows: [], deleted: [] })).toBeNull();
