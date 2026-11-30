@@ -69,6 +69,15 @@ describe("commands and local appliers", () => {
     storage.close();
   });
 
+  it("sends base versions only when the caller asks for a version check", async () => {
+    const { storage, outbox, commands } = await open();
+    const based = [{ kind: "note", id: "n1", version: 3 }];
+    await commands.run("a", "notes.create", { id: "n1", title: "t" }, { base_versions: based });
+    await commands.run("a", "notes.create", { id: "n2", title: "t" });
+    expect(outbox.all().map((e) => e.command.base_versions)).toEqual([based, undefined]);
+    storage.close();
+  });
+
   it("refuses an unknown command or one whose applier throws, and queues nothing", async () => {
     const { storage, outbox, commands, notes } = await open();
     await expect(commands.run("a", "notes.nope", {})).rejects.toThrow(/notes\.nope/);
