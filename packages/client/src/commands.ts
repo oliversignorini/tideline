@@ -2,12 +2,12 @@
 // result, then waits in the outbox. The view is always synced rows with every live command
 // re-applied on top, in order (docs/protocol.md, "The outbox"), so a rejection rolls back and a
 // pull rebases by rebuilding it.
-import type { Row, Scope, Uuid } from "@tideline/protocol";
+import type { Row, RowRef, Scope, Uuid } from "@tideline/protocol";
 
 import type { Outbox, OutboxEntry } from "./outbox";
 import type { LocalStore } from "./store";
 
-/** The server handler's transaction shape, so one function can serve both sides. */
+/** The reference server's handler transaction, less `user`: the client doesn't know it. */
 export interface ApplierTx {
   scope: Scope;
   get(kind: string, id: string): { version: number; data: Record<string, unknown> } | undefined;
@@ -15,13 +15,21 @@ export interface ApplierTx {
   delete(kind: string, id: string): void;
 }
 
-/** Throws to refuse the command; its writes then show nothing. */
+/** Throws to refuse the command; its writes then show nothing. Re-run on every rebuild, so
+ * it must be pure: everything from `tx` and `args` (generate ids before `run`). */
 export type Applier = (tx: ApplierTx, args: Record<string, unknown>) => unknown;
 
 export interface Commands {
   /** Shows the result at once and queues the command; the promise gives its id once it is
-   * on disk. Rejects, queuing nothing, for an unknown name or an applier that throws. */
-  run(scope: Scope, name: string, args: Record<string, unknown>): Promise<Uuid>;
+   * on disk. Rejects, queuing nothing, for an unknown name or an applier that throws. A
+   * failed disk write also rejects, but the command stays queued in memory (see Outbox).
+   * `base_versions` asks the server for a version check; without it last write wins (D10). */
+  run(
+    scope: Scope,
+    name: string,
+    args: Record<string, unknown>,
+    options?: { base_versions?: RowRef[] },
+  ): Promise<Uuid>;
   /** Rebuilds the view. Call after a pull or any outbox change that settles commands. */
   rebase(): void;
 }
@@ -100,8 +108,9 @@ export function openCommands({
   rebase(); // commands queued before a reload show again
   return {
     rebase,
-    async run(scope, name, args) {
-      const entry: OutboxEntry = { scope, command: { id: uuidv7(), name, args }, state: "queued" };
+    async run(scope, name, args, { base_versions } = {}) {
+      const command = { id: uuidv7(), name, args, ...(base_versions && { base_versions }) };
+      const entry: OutboxEntry = { scope, command, state: "queued" };
       store.setPending(replay([...live(), entry], entry));
       await outbox.update((queue) => [...queue, entry]);
       return entry.command.id;
