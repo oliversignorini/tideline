@@ -174,6 +174,13 @@ describe("pull", () => {
     });
   });
 
+  it("logs nothing for a tombstoned row one command re-creates and deletes", async () => {
+    const id = await create("a");
+    await push("ann", "a", [cmd("notes.delete", { id })]);
+    const [receipt] = await push("ann", "a", [cmd("notes.flicker", { id })]);
+    expect(receipt).toMatchObject({ status: "accepted", seq: 2 });
+  });
+
   it("pages by limit, with has_more and the page's last seq", async () => {
     for (let i = 0; i < 5; i++) await create("a", `n${i}`);
     const first = await pull("ann", { scope: "a", limit: 2 });
@@ -437,6 +444,11 @@ describe("push", () => {
     await expectError(await rawPush("ann", { scope: "a", commands }), 413, "batch_too_large");
   });
 
+  it("answers 413 to a body over 1 MiB, before reading it as JSON", async () => {
+    const body = JSON.stringify({ scope: "a", commands: [] }).padEnd(1024 * 1024 + 1, " ");
+    await expectError(await call("ann", "/push", { method: "POST", body }), 413, "batch_too_large");
+  });
+
   it("answers 400 to a malformed body", async () => {
     await expectError(
       await call("ann", "/push", { method: "POST", body: "{" }),
@@ -553,7 +565,8 @@ describe("stream", () => {
       await create("a");
       expect(vi.getTimerCount()).toBe(0);
       expect(() => vi.advanceTimersByTime(30_000)).not.toThrow();
-      await events.close();
+      // The response ends too, so the client sees the stream is down and polls.
+      await expect(events.frame()).rejects.toThrow();
     });
 
     it("stops pinging when the client cancels the stream", async () => {
@@ -615,6 +628,42 @@ describe("listen", () => {
       const events = reader(await fetch(`${http.url}/stream?scope=a`, { headers: auth }));
       expect(await events.event()).toEqual({ scope: "a", seq: 1, epoch: "e1" });
       await events.close();
+    } finally {
+      await http.close();
+    }
+  });
+
+  it("answers 413 on a port to a body over 1 MiB", async () => {
+    const http = await server.listen(0);
+    try {
+      const res = await fetch(`${http.url}/push`, {
+        method: "POST",
+        headers: { authorization: "Bearer ann" },
+        body: "x".repeat(8 * 1024 * 1024),
+      });
+      await expectError(res, 413, "batch_too_large");
+    } finally {
+      await http.close();
+    }
+  });
+
+  it("survives a client that aborts mid-upload", async () => {
+    const http = await server.listen(0);
+    try {
+      const { request } = await import("node:http");
+      const req = request(`${http.url}/push`, {
+        method: "POST",
+        headers: { "content-length": 1000 },
+      });
+      req.on("error", () => {});
+      req.write("{");
+      await new Promise((r) => setTimeout(r, 50));
+      req.destroy();
+      await new Promise((r) => setTimeout(r, 50));
+      const res = await fetch(`${http.url}/pull?scope=a`, {
+        headers: { authorization: "Bearer ann" },
+      });
+      expect(res.status).toBe(200);
     } finally {
       await http.close();
     }
