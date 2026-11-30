@@ -46,6 +46,12 @@ export function applyReceipts(queue: readonly OutboxEntry[], receipts: Receipt[]
   });
 }
 
+/** After a pull of `scope` reached `seq`: drop the accepted commands server state now
+ * carries. A reset passes Infinity: the fresh copy holds whatever of them survived. */
+export function acknowledge(queue: readonly OutboxEntry[], scope: Scope, seq: number) {
+  return queue.filter((e) => !(e.state === "accepted" && e.scope === scope && e.seq! <= seq));
+}
+
 /** Replace a held or unsent command with a corrected one under a new id. The old one
  * is kept, marked superseded; the new one waits for the next push. */
 export function supersede(

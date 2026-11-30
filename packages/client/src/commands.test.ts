@@ -164,9 +164,7 @@ describe("commands and local appliers", () => {
     let calls = 0;
     store.collection("note").subscribe(() => calls++);
     await outbox.update((q) => markSent(q, [id]));
-    await outbox.update((q) =>
-      applyReceipts(q, [{ id, status: "rejected", code: "nope" }]),
-    );
+    await outbox.update((q) => applyReceipts(q, [{ id, status: "rejected", code: "nope" }]));
     commands.rebase();
     expect(calls).toBe(1);
     expect(store.collection("note").all()).toEqual([]);
@@ -194,10 +192,6 @@ describe("acknowledge", () => {
       "r",
     ]);
     // A reset drops every accepted command of the scope, whatever its seq.
-    expect(acknowledge(queue, "a", Infinity).map((e) => e.command.id)).toEqual([
-      "other",
-      "q",
-      "r",
-    ]);
+    expect(acknowledge(queue, "a", Infinity).map((e) => e.command.id)).toEqual(["other", "q", "r"]);
   });
 });

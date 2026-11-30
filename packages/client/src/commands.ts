@@ -1,0 +1,121 @@
+// Commands and local appliers (D6, D10): a command runs its applier locally for the instant
+// result, then waits in the outbox. The view is always synced rows with every live command
+// re-applied on top, in order (docs/protocol.md, "The outbox"), so a rejection rolls back and a
+// pull rebases by rebuilding it.
+import type { Row, Scope, Uuid } from "@tideline/protocol";
+
+import type { Outbox, OutboxEntry } from "./outbox";
+import type { LocalStore } from "./store";
+
+/** The server handler's transaction shape, so one function can serve both sides. */
+export interface ApplierTx {
+  scope: Scope;
+  get(kind: string, id: string): { version: number; data: Record<string, unknown> } | undefined;
+  put(kind: string, id: string, data: Record<string, unknown>): void;
+  delete(kind: string, id: string): void;
+}
+
+/** Throws to refuse the command; its writes then show nothing. */
+export type Applier = (tx: ApplierTx, args: Record<string, unknown>) => unknown;
+
+export interface Commands {
+  /** Shows the result at once and queues the command; the promise gives its id once it is
+   * on disk. Rejects, queuing nothing, for an unknown name or an applier that throws. */
+  run(scope: Scope, name: string, args: Record<string, unknown>): Promise<Uuid>;
+  /** Rebuilds the view. Call after a pull or any outbox change that settles commands. */
+  rebase(): void;
+}
+
+// Still shown: not yet answered, or accepted but not yet in a pulled server state.
+const LIVE = new Set<OutboxEntry["state"]>(["queued", "sent", "accepted"]);
+
+export function openCommands({
+  store,
+  outbox,
+  appliers,
+}: {
+  store: LocalStore;
+  outbox: Outbox;
+  appliers: Record<string, Applier>;
+}): Commands {
+  // shortcut: every rebuild replays the whole live outbox; fine for a few hundred commands,
+  // apply incrementally on run if outboxes grow past that.
+  /** Throws if `strict`, the command being run, fails to apply. */
+  function replay(entries: readonly OutboxEntry[], strict?: OutboxEntry) {
+    const pending = new Map<string, Map<string, Row | null>>();
+    const read = (kind: string, id: string) => {
+      const row = pending.get(kind)?.get(id);
+      return row === undefined ? store.synced(kind, id) : (row ?? undefined);
+    };
+    for (const entry of entries) {
+      const { scope, command } = entry;
+      // One command's writes land together or not at all.
+      const writes = new Map<string, Map<string, Row | null>>();
+      const write = (kind: string, id: string, row: Row | null) => {
+        let rows = writes.get(kind);
+        if (!rows) writes.set(kind, (rows = new Map()));
+        rows.set(id, row);
+      };
+      const current = (kind: string, id: string) => {
+        const row = writes.get(kind)?.get(id);
+        return row === undefined ? read(kind, id) : (row ?? undefined);
+      };
+      const tx: ApplierTx = {
+        scope,
+        get(kind, id) {
+          const row = current(kind, id);
+          return row && { version: row.version, data: structuredClone(row.data) };
+        },
+        // A local row keeps the version it was based on; 0 for one the server hasn't seen.
+        put: (kind, id, data) =>
+          write(kind, id, {
+            kind,
+            id,
+            version: current(kind, id)?.version ?? 0,
+            data: structuredClone(data),
+          }),
+        delete: (kind, id) => write(kind, id, null),
+      };
+      try {
+        const applier = appliers[command.name];
+        if (!applier) throw new Error(`No applier for command "${command.name}".`);
+        applier(tx, structuredClone(command.args));
+      } catch (error) {
+        // On a rebuild the server decides: a command that no longer applies shows nothing.
+        if (entry === strict) throw error;
+        continue;
+      }
+      for (const [kind, rows] of writes) {
+        let into = pending.get(kind);
+        if (!into) pending.set(kind, (into = new Map()));
+        for (const [id, row] of rows) into.set(id, row);
+      }
+    }
+    return pending;
+  }
+
+  const live = () => outbox.all().filter((e) => LIVE.has(e.state));
+  const rebase = () => store.setPending(replay(live()));
+
+  rebase(); // commands queued before a reload show again
+  return {
+    rebase,
+    async run(scope, name, args) {
+      const entry: OutboxEntry = { scope, command: { id: uuidv7(), name, args }, state: "queued" };
+      store.setPending(replay([...live(), entry], entry));
+      await outbox.update((queue) => [...queue, entry]);
+      return entry.command.id;
+    },
+  };
+}
+
+/** A UUIDv7 (RFC 9562): 48-bit millisecond time, then random bits (D11). */
+function uuidv7(): Uuid {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  const ms = Date.now();
+  for (let i = 0; i < 6; i++) b[i] = Math.floor(ms / 2 ** (8 * (5 - i))) & 0xff;
+  b[6] = (b[6]! & 0x0f) | 0x70;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const hex = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
