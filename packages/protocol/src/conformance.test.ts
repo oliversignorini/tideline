@@ -58,12 +58,20 @@ describe("conformance", () => {
     [
       "a pull that drops tombstones",
       "tombstones",
-      (s) => fetcher(s, editPull((b) => (b.deleted = []))),
+      (s) =>
+        fetcher(
+          s,
+          editPull((b) => (b.deleted = [])),
+        ),
     ],
     [
       "a pull that never resets",
       "epoch reset",
-      (s) => fetcher(s, editPull((b) => (b.reset = false))),
+      (s) =>
+        fetcher(
+          s,
+          editPull((b) => (b.reset = false)),
+        ),
     ],
     [
       "a pull that ignores since",
@@ -120,8 +128,8 @@ describe("conformance", () => {
       (s) => async (input, init) => {
         const req = new Request(input, init);
         const res = await s.handle(req);
-        if (!new URL(req.url).pathname.endsWith("/stream") || !res.body) return res;
-        const reader = res.body.getReader();
+        if (!new URL(req.url).pathname.endsWith("/stream") || res.status !== 200) return res;
+        const reader = res.body!.getReader();
         const first = await reader.read();
         return new Response(
           new ReadableStream({

@@ -1,0 +1,346 @@
+// The conformance suite (D15): drives any adapter over HTTP, black-box. Contract: docs/protocol.md, "Conformance".
+import { Ajv2020 } from "ajv/dist/2020.js";
+
+import type { Command, PullResponse, Receipt, RowRef, StreamEvent } from "./index.ts";
+import { schema } from "./index.ts";
+
+export interface ConformanceOptions {
+  /** Defaults to the global fetch; tests pass a server's handler. */
+  fetch?: typeof fetch;
+  /** `authorization` header values for the two users. */
+  authA?: string;
+  authB?: string;
+  /** User A reads scopeA and not scopeB; user B reads scopeB and not scopeA. */
+  scopeA?: string;
+  scopeB?: string;
+  /** How long to wait for a stream event. */
+  streamTimeoutMs?: number;
+}
+
+export interface CheckResult {
+  name: string;
+  ok: boolean;
+  error?: string;
+}
+
+const ajv = new Ajv2020({ allErrors: true });
+ajv.addSchema(schema);
+function valid<T>(def: string, value: unknown): T {
+  const check = ajv.getSchema(`${schema.$id}#/$defs/${def}`)!;
+  if (!check(value)) throw new Error(`not a valid ${def}: ${ajv.errorsText(check.errors)}`);
+  return value as T;
+}
+
+function expect(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new Error(message);
+}
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const uuid = () => crypto.randomUUID();
+
+export async function runConformance(
+  baseUrl: string,
+  options: ConformanceOptions = {},
+): Promise<CheckResult[]> {
+  const {
+    fetch: doFetch = fetch,
+    authA = "Bearer ann",
+    authB = "Bearer bob",
+    scopeA = "a",
+    scopeB = "b",
+    streamTimeoutMs = 5000,
+  } = options;
+  const base = baseUrl.replace(/\/$/, "");
+
+  const client = (auth: string | null) => {
+    const call = (path: string, init: RequestInit = {}) =>
+      doFetch(`${base}${path}`, {
+        ...init,
+        headers: { ...(auth && { authorization: auth }), "content-type": "application/json" },
+      });
+    const pullRaw = (scope: string, q: Record<string, string | number> = {}) =>
+      call(`/pull?${new URLSearchParams({ scope, ...q } as Record<string, string>)}`);
+    const pushRaw = (scope: string, commands: Command[]) =>
+      call("/push", { method: "POST", body: JSON.stringify({ scope, commands }) });
+    return {
+      call,
+      pullRaw,
+      pushRaw,
+      async pull(scope: string, q: Record<string, string | number> = {}) {
+        const res = await pullRaw(scope, q);
+        expect(res.status === 200, `pull ${JSON.stringify(q)} answered ${res.status}`);
+        return valid<PullResponse>("PullResponse", await res.json());
+      },
+      async push(scope: string, commands: Command[]) {
+        const res = await pushRaw(scope, commands);
+        expect(res.status === 200, `push answered ${res.status}`);
+        const { results } = valid<{ results: Receipt[] }>("PushResponse", await res.json());
+        expect(results.length === commands.length, "push must answer one receipt per command");
+        results.forEach((r, i) =>
+          expect(r.id === commands[i]!.id, "receipts must come back in the commands' order"),
+        );
+        return results;
+      },
+    };
+  };
+  const a = client(authA);
+  const b = client(authB);
+
+  const create = (title: string, id = uuid()): Command => ({
+    id: uuid(),
+    name: "notes.create",
+    args: { id, title },
+  });
+  const rename = (id: string, title: string, base_versions?: RowRef[]): Command => ({
+    id: uuid(),
+    name: "notes.rename",
+    args: { id, title },
+    ...(base_versions && { base_versions }),
+  });
+  const del = (id: string): Command => ({ id: uuid(), name: "notes.delete", args: { id } });
+  const noteId = (c: Command) => c.args.id as string;
+  const accepted = (r: Receipt | undefined) => {
+    expect(r?.status === "accepted", `expected accepted, got ${JSON.stringify(r)}`);
+    return r as Extract<Receipt, { status: "accepted" }>;
+  };
+  /** Pushes commands that must all be accepted. */
+  const commit = async (scope: string, ...commands: Command[]) =>
+    (await (scope === scopeA ? a : b).push(scope, commands)).map(accepted);
+  const epochOf = async (scope: string) => (await a.pull(scope, { limit: 1 })).epoch;
+  const ids = (refs: RowRef[]) => refs.map((r) => r.id);
+
+  async function expectError(res: Response, status: number, code: string) {
+    expect(res.status === status, `expected ${status} ${code}, got ${res.status}`);
+    const body = valid<{ error: { code: string } }>("ErrorResponse", await res.json());
+    expect(body.error.code === code, `expected ${code}, got ${body.error.code}`);
+  }
+
+  const checks: [string, () => Promise<void>][] = [
+    [
+      "ordering",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const made = [create("one"), create("two"), create("three")];
+        const receipts = await commit(scopeA, ...made);
+        receipts.reduce((prev, r) => {
+          expect(r.seq > prev, "each accepted command must move seq past the one before it");
+          return r.seq;
+        }, 0);
+        // Commands run in order: the rename only works if the create before it ran.
+        const fresh = create("draft");
+        await commit(scopeA, fresh, rename(noteId(fresh), "final"));
+        const page = await a.pull(scopeA, { since: receipts[0]!.seq - 1, epoch });
+        expect(!page.reset, "a pull in the current epoch must not reset");
+        for (const c of made)
+          expect(ids(page.rows).includes(noteId(c)), "a pull must carry every committed row");
+        const note = page.rows.find((r) => r.id === noteId(fresh));
+        expect(note?.data.title === "final", "commands in one push must run in order");
+      },
+    ],
+    [
+      "since",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [first, second] = [create("first"), create("second")];
+        const [r1, r2] = await commit(scopeA, first, second);
+        const after = await a.pull(scopeA, { since: r1!.seq, epoch });
+        expect(!ids(after.rows).includes(noteId(first)), "a pull must skip entries up to since");
+        expect(ids(after.rows).includes(noteId(second)), "a pull must carry entries after since");
+        expect(after.seq === r2!.seq, `seq must be the last entry: ${after.seq} != ${r2!.seq}`);
+        const none = await a.pull(scopeA, { since: r2!.seq, epoch });
+        expect(none.rows.length === 0 && none.deleted.length === 0, "nothing past the last seq");
+        expect(none.seq === r2!.seq && !none.has_more, "an empty pull keeps since as seq");
+        const one = await a.pull(scopeA, { since: r1!.seq - 1, epoch, limit: 1 });
+        expect(one.seq === r1!.seq && one.has_more, "limit must page the change log");
+        expect(same(ids(one.rows), [noteId(first)]), "a page of one entry names one row");
+        // A row changed several times appears once, at its current version.
+        const busy = create("v1");
+        const [r3] = await commit(scopeA, busy, rename(noteId(busy), "v2"));
+        await commit(scopeA, rename(noteId(busy), "v3"));
+        const page = await a.pull(scopeA, { since: r3!.seq - 1, epoch });
+        const rows = page.rows.filter((r) => r.id === noteId(busy));
+        expect(rows.length === 1, "a row changed several times must appear once");
+        expect(rows[0]!.version === 3 && rows[0]!.data.title === "v3", "at its current version");
+      },
+    ],
+    [
+      "tombstones",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const note = create("doomed");
+        const [made] = await commit(scopeA, note);
+        await commit(scopeA, del(noteId(note)));
+        for (const since of [made!.seq - 1, made!.seq]) {
+          const page = await a.pull(scopeA, { since, epoch });
+          expect(!ids(page.rows).includes(noteId(note)), "a deleted row must not be in rows");
+          const gone = page.deleted.find((t) => t.id === noteId(note));
+          expect(gone?.kind === "note" && gone.version === 2, "a delete must be a tombstone");
+        }
+      },
+    ],
+    [
+      "replayed command ids",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const c = create("once");
+        const [first] = await a.push(scopeA, [c]);
+        const { seq } = accepted(first);
+        const [again] = await a.push(scopeA, [c]);
+        expect(same(again, first), "a replay must get its first receipt back, unchanged");
+        const [changed] = await a.push(scopeA, [{ ...c, args: { ...c.args, title: "twice" } }]);
+        expect(same(changed, first), "a replay with other args still gets the first receipt");
+        const quiet = await a.pull(scopeA, { since: seq, epoch });
+        expect(quiet.rows.length === 0, "a replay must not run again");
+        // Two replays at once: one applies, both see its receipt.
+        const race = create("raced");
+        const [x, y] = await Promise.all([a.push(scopeA, [race]), a.push(scopeA, [race])]);
+        expect(same(x, y), "concurrent replays must get the same receipt");
+        const raced = await a.pull(scopeA, { since: quiet.seq, epoch });
+        expect(raced.seq === quiet.seq + 1, "concurrent replays must apply once");
+      },
+    ],
+    [
+      "version conflicts",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const note = create("base");
+        const id = noteId(note);
+        await commit(scopeA, note);
+        const ref = (version: number) => [{ kind: "note", id, version }];
+        const [ok] = await commit(scopeA, rename(id, "mine", ref(1)));
+        const [lost] = await a.push(scopeA, [rename(id, "theirs", ref(1))]);
+        expect(
+          lost?.status === "conflicted",
+          `a stale base version must conflict: ${lost?.status}`,
+        );
+        expect(lost.code === "version_conflict", `expected version_conflict, got ${lost.code}`);
+        const current = (lost.result as { current?: RowRef[] } | undefined)?.current;
+        if (current) expect(same(current, ref(2)), `result.current must list the current version`);
+        const page = await a.pull(scopeA, { since: ok!.seq, epoch });
+        expect(page.rows.length === 0, "a conflicted command must write nothing");
+        // No base versions: last write wins.
+        const [lww] = await commit(scopeA, rename(id, "last"));
+        const row = (await a.pull(scopeA, { since: lww!.seq - 1, epoch })).rows[0];
+        expect(
+          row?.version === 3 && row.data.title === "last",
+          "without base versions, last write wins",
+        );
+      },
+    ],
+    [
+      "epoch reset",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [r] = await commit(scopeA, create("anchor"));
+        const since = r!.seq;
+        expect(!(await a.pull(scopeA, { since, epoch })).reset, "the current epoch must not reset");
+        for (const [what, q] of [
+          ["a stale epoch", { since, epoch: "conformance-stale" }],
+          ["a missing epoch", { since }],
+          ["since past the last seq", { since: since + 1_000_000, epoch }],
+        ] as const) {
+          const page = await a.pull(scopeA, q);
+          expect(page.reset, `${what} must reset`);
+          expect(page.epoch === epoch, `a reset must hand out the current epoch`);
+          expect(page.seq <= since, `a reset must read from 0`);
+        }
+        const boot = await a.pull(scopeA, { epoch: "conformance-stale", limit: 1 });
+        expect(!boot.reset, "a bootstrap (since 0) never resets");
+      },
+    ],
+    [
+      "scope isolation",
+      async () => {
+        await expectError(await client(null).pullRaw(scopeA), 401, "unauthenticated");
+        await expectError(await b.pullRaw(scopeA), 403, "scope_forbidden");
+        await expectError(await a.pullRaw(scopeB), 403, "scope_forbidden");
+        await expectError(await b.pushRaw(scopeA, [create("intruder")]), 403, "scope_forbidden");
+        await expectError(await b.call(`/stream?scope=${scopeA}`), 403, "scope_forbidden");
+        const epoch = await epochOf(scopeA);
+        const mine = create("only in A");
+        const [r] = await commit(scopeA, mine);
+        const [taken] = await b.push(scopeB, [mine]);
+        expect(
+          taken?.status === "rejected" && taken.code === "command_id_in_use",
+          `a command id used in another scope must be rejected: ${JSON.stringify(taken)}`,
+        );
+        await commit(scopeB, create("only in B"));
+        const quiet = await a.pull(scopeA, { since: r!.seq, epoch });
+        expect(quiet.rows.length === 0, "a write to scope B must not reach scope A");
+        let page = await b.pull(scopeB);
+        for (;;) {
+          expect(!ids(page.rows).includes(noteId(mine)), "scope B must not see scope A's rows");
+          if (!page.has_more) break;
+          page = await b.pull(scopeB, { since: page.seq, epoch: page.epoch, limit: 2000 });
+        }
+      },
+    ],
+    [
+      "stream poke",
+      async () => {
+        const res = await a.call(`/stream?scope=${scopeA}`);
+        expect(res.status === 200 && res.body, `stream answered ${res.status}`);
+        const events = sse(res.body, streamTimeoutMs);
+        try {
+          const open = await events.next();
+          expect(open.scope === scopeA, "the stream must open with the scope's position");
+          const [r] = await commit(scopeA, create("poke"));
+          let event = open;
+          while (event.seq < r!.seq) event = await events.next();
+          expect(event.epoch === open.epoch, "a poke carries the scope's epoch");
+        } finally {
+          await events.close();
+        }
+      },
+    ],
+  ];
+
+  const results: CheckResult[] = [];
+  for (const [name, check] of checks) {
+    try {
+      await check();
+      results.push({ name, ok: true });
+    } catch (e) {
+      results.push({ name, ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return results;
+}
+
+/** Reads `seq` events from a server-sent events body, each within `timeoutMs`. */
+function sse(body: ReadableStream<Uint8Array>, timeoutMs: number) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  return {
+    async next(): Promise<StreamEvent> {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const end = buffer.indexOf("\n\n");
+        if (end >= 0) {
+          const frame = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const lines = frame.split("\n");
+          if (!lines.includes("event: seq")) continue; // a ping or another event
+          const data = lines
+            .find((l) => l.startsWith("data:"))!
+            .slice(5)
+            .trim();
+          return valid<StreamEvent>("StreamEvent", JSON.parse(data));
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`no stream event within ${timeoutMs} ms`)),
+            Math.max(0, deadline - Date.now()),
+          );
+        });
+        const chunk = await Promise.race([reader.read(), timeout]).finally(() =>
+          clearTimeout(timer),
+        );
+        expect(!chunk.done, "the stream ended");
+        buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n");
+      }
+    },
+    close: () => reader.cancel().catch(() => {}),
+  };
+}

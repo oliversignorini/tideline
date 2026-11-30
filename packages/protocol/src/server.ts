@@ -14,17 +14,17 @@ import type {
   RowRef,
   Scope,
   StreamEvent,
-} from "./index";
-import { schema } from "./index";
+} from "./index.ts";
+import { schema } from "./index.ts";
 
 /** Thrown by a command handler to answer `rejected` (or `conflicted`) with the host app's own code. */
 export class CommandError extends Error {
-  constructor(
-    readonly code: string,
-    message?: string,
-    readonly status: "rejected" | "conflicted" = "rejected",
-  ) {
+  readonly code: string;
+  readonly status: "rejected" | "conflicted";
+  constructor(code: string, message?: string, status: "rejected" | "conflicted" = "rejected") {
     super(message);
+    this.code = code;
+    this.status = status;
   }
 }
 
