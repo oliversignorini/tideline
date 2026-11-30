@@ -50,11 +50,13 @@ export interface ReferenceServerOptions {
   commands: Record<string, CommandHandler>;
 }
 
-/** What `snapshot` captures and `restore` puts back: one scope's rows, change log and epoch. */
+/** What `snapshot` captures and `restore` puts back: one scope's rows, change log, receipts and epoch. */
 export interface ScopeSnapshot {
   epoch: string;
   log: RowRef[];
   rows: Map<string, StoredRow>;
+  /** By command id. Kept with the rows, so a restore forgets the commands it undoes. */
+  receipts: Map<string, Receipt>;
 }
 
 interface StoredRow extends RowRef {
@@ -93,7 +95,6 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
   const scopes = new Map<Scope, ScopeSnapshot>();
   // Outside the snapshot, so a restore never hands out an epoch a client already saw.
   const epochCounts = new Map<Scope, number>();
-  const receipts = new Map<string, { scope: Scope; receipt: Receipt }>();
   const streams = new Set<{ scopes: Set<Scope>; send(scope: Scope): void }>();
 
   const nextEpoch = (scope: Scope) => {
@@ -103,7 +104,11 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
   };
   const state = (scope: Scope) => {
     let s = scopes.get(scope);
-    if (!s) scopes.set(scope, (s = { epoch: nextEpoch(scope), log: [], rows: new Map() }));
+    if (!s)
+      scopes.set(
+        scope,
+        (s = { epoch: nextEpoch(scope), log: [], rows: new Map(), receipts: new Map() }),
+      );
     return s;
   };
   const position = (scope: Scope): StreamEvent => {
@@ -111,7 +116,15 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     return { scope, seq: s.log.length, epoch: s.epoch };
   };
   const moved = (scope: Scope) => {
-    for (const stream of streams) if (stream.scopes.has(scope)) stream.send(scope);
+    for (const stream of streams) {
+      if (!stream.scopes.has(scope)) continue;
+      // A stream that can no longer be written to is dropped; it never fails the write that moved it.
+      try {
+        stream.send(scope);
+      } catch {
+        streams.delete(stream);
+      }
+    }
   };
 
   function pull(q: PullQuery): PullResponse {
@@ -182,18 +195,21 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       s.rows.set(k, row);
       s.log.push({ kind: row.kind, id: row.id, version: row.version });
     }
-    if (writes.size) moved(scope);
     return { id: c.id, status: "accepted", seq: s.log.length, ...(result && { result }) };
   }
 
   function run(user: string, scope: Scope, c: Command): Receipt {
-    const seen = receipts.get(c.id);
-    if (seen)
-      return seen.scope === scope
-        ? seen.receipt
-        : { id: c.id, status: "rejected", code: "command_id_in_use" };
+    for (const [other, { receipts }] of scopes) {
+      const seen = receipts.get(c.id);
+      if (seen)
+        return other === scope ? seen : { id: c.id, status: "rejected", code: "command_id_in_use" };
+    }
+    const s = state(scope);
+    const last = s.log.length;
     const receipt = execute(user, scope, c);
-    receipts.set(c.id, { scope, receipt });
+    // Stored with the commit, before anyone is told: a command that committed always replays.
+    s.receipts.set(c.id, receipt);
+    if (s.log.length > last) moved(scope);
     return receipt;
   }
 
