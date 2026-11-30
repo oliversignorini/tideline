@@ -1,0 +1,144 @@
+// The conformance suite passes against the reference server and fails when one rule is broken.
+import { describe, expect, it } from "vitest";
+
+import { runConformance, type CheckResult } from "./conformance.ts";
+import { createDemoServer } from "./demo.ts";
+import type { ReferenceServer } from "./server.ts";
+
+const BASE = "http://demo";
+
+/** The demo server's handler as `fetch`, with an optional tamper to break one rule. */
+function fetcher(
+  server: ReferenceServer,
+  tamper: (req: Request, res: Response) => Promise<Response> = async (_, res) => res,
+): typeof fetch {
+  return async (input, init) => {
+    const req = new Request(input, init);
+    return tamper(req.clone(), await server.handle(req));
+  };
+}
+
+const failed = (results: CheckResult[]) => results.filter((r) => !r.ok).map((r) => r.name);
+
+/** Rewrites a pull response's JSON body. */
+const editPull =
+  (edit: (body: Record<string, unknown>) => void) => async (req: Request, res: Response) => {
+    if (!new URL(req.url).pathname.endsWith("/pull") || res.status !== 200) return res;
+    const body = await res.json();
+    edit(body);
+    return Response.json(body);
+  };
+
+describe("conformance", () => {
+  it("passes against the reference server", async () => {
+    const results = await runConformance(BASE, { fetch: fetcher(createDemoServer()) });
+    expect(failed(results)).toEqual([]);
+    expect(results.map((r) => r.name)).toEqual([
+      "ordering",
+      "since",
+      "tombstones",
+      "replayed command ids",
+      "version conflicts",
+      "epoch reset",
+      "scope isolation",
+      "stream poke",
+    ]);
+  });
+
+  it("passes over a real port", async () => {
+    const http = await createDemoServer().listen(0);
+    try {
+      expect(failed(await runConformance(http.url))).toEqual([]);
+    } finally {
+      await http.close();
+    }
+  });
+
+  const broken: [string, string, (server: ReferenceServer) => typeof fetch][] = [
+    [
+      "a pull that drops tombstones",
+      "tombstones",
+      (s) => fetcher(s, editPull((b) => (b.deleted = []))),
+    ],
+    [
+      "a pull that never resets",
+      "epoch reset",
+      (s) => fetcher(s, editPull((b) => (b.reset = false))),
+    ],
+    [
+      "a pull that ignores since",
+      "since",
+      (s) =>
+        fetcher(s, async (req, res) => {
+          const url = new URL(req.url);
+          if (!url.pathname.endsWith("/pull") || !url.searchParams.has("since")) return res;
+          url.searchParams.delete("since");
+          return s.handle(new Request(url, req));
+        }),
+    ],
+    [
+      "a push that runs replays again",
+      "replayed command ids",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        if (!req.url.endsWith("/push")) return s.handle(req);
+        const body = await req.json();
+        const ids = body.commands.map((c: { id: string }) => c.id);
+        for (const c of body.commands) c.id = crypto.randomUUID();
+        const res = await s.handle(new Request(req.url, { ...init, body: JSON.stringify(body) }));
+        if (res.status !== 200) return res;
+        const out = await res.json();
+        out.results.forEach((r: { id: string }, i: number) => (r.id = ids[i]));
+        return Response.json(out);
+      },
+    ],
+    [
+      "a push that ignores base versions",
+      "version conflicts",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        if (!req.url.endsWith("/push")) return s.handle(req);
+        const body = await req.json();
+        for (const c of body.commands) delete c.base_versions;
+        return s.handle(new Request(req.url, { ...init, body: JSON.stringify(body) }));
+      },
+    ],
+    [
+      "a server that lets anyone read any scope",
+      "scope isolation",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        // Everyone is user A.
+        const headers = new Headers(req.headers);
+        headers.set("authorization", "Bearer ann");
+        return s.handle(new Request(req, { headers }));
+      },
+    ],
+    [
+      "a stream that only sends its opening event",
+      "stream poke",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        const res = await s.handle(req);
+        if (!new URL(req.url).pathname.endsWith("/stream") || !res.body) return res;
+        const reader = res.body.getReader();
+        const first = await reader.read();
+        return new Response(
+          new ReadableStream({
+            start: (c) => void c.enqueue(first.value),
+            cancel: () => reader.cancel(),
+          }),
+          res,
+        );
+      },
+    ],
+  ];
+
+  it.each(broken)("fails against %s", async (_, check, make) => {
+    const results = await runConformance(BASE, {
+      fetch: make(createDemoServer()),
+      streamTimeoutMs: 300,
+    });
+    expect(failed(results)).toContain(check);
+  });
+});
