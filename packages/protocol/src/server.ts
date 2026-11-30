@@ -78,6 +78,13 @@ export interface ReferenceServer {
 }
 
 const PING_MS = 30_000;
+
+interface StreamSub {
+  scopes: Set<Scope>;
+  send(scope: Scope): void;
+  /** Drops the sub and stops its pings. */
+  close(): void;
+}
 const MAX_COMMANDS = 200;
 
 const ajv = new Ajv2020({ allErrors: true });
@@ -95,7 +102,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
   const scopes = new Map<Scope, ScopeSnapshot>();
   // Outside the snapshot, so a restore never hands out an epoch a client already saw.
   const epochCounts = new Map<Scope, number>();
-  const streams = new Set<{ scopes: Set<Scope>; send(scope: Scope): void }>();
+  const streams = new Set<StreamSub>();
 
   const nextEpoch = (scope: Scope) => {
     const n = (epochCounts.get(scope) ?? 0) + 1;
@@ -122,7 +129,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       try {
         stream.send(scope);
       } catch {
-        streams.delete(stream);
+        stream.close();
       }
     }
   };
@@ -214,25 +221,33 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
   }
 
   function stream(scopeList: Scope[]): Response {
-    let sub: { scopes: Set<Scope>; send(scope: Scope): void } | undefined;
-    let ping: ReturnType<typeof setInterval> | undefined;
+    let sub: StreamSub | undefined;
     const encoder = new TextEncoder();
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         const write = (text: string) => controller.enqueue(encoder.encode(text));
+        const ping = setInterval(() => {
+          try {
+            write(": ping\n\n");
+          } catch {
+            sub!.close();
+          }
+        }, PING_MS);
+        // A stream nobody closed never holds the process open.
+        if (typeof ping === "object") ping.unref();
         sub = {
           scopes: new Set(scopeList),
           send: (scope) => write(`event: seq\ndata: ${JSON.stringify(position(scope))}\n\n`),
+          close: () => {
+            streams.delete(sub!);
+            clearInterval(ping);
+          },
         };
         streams.add(sub);
         for (const scope of sub.scopes) sub.send(scope);
-        ping = setInterval(() => write(": ping\n\n"), PING_MS);
-        // A stream nobody closed never holds the process open.
-        if (typeof ping === "object") ping.unref();
       },
       cancel() {
-        streams.delete(sub!);
-        clearInterval(ping);
+        sub?.close();
       },
     });
     return new Response(body, {
