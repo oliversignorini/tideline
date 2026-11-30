@@ -105,7 +105,7 @@
       },
       "if": { "properties": { "status": { "const": "accepted" } } },
       "then": { "required": ["seq"] },
-      "else": { "required": ["code"] }
+      "else": { "required": ["code"], "not": { "required": ["seq"] } }
     },
     "PushResponse": {
       "type": "object",

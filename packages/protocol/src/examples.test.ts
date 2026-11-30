@@ -73,6 +73,9 @@ describe("schema", () => {
   it("requires seq on an accepted receipt", () => {
     expect(validate("Receipt", { id: command.id, status: "accepted" })).not.toBeNull();
     expect(validate("Receipt", { id: command.id, status: "accepted", seq: 3 })).toBeNull();
+    expect(
+      validate("Receipt", { id: command.id, status: "rejected", code: "x", seq: 3 }),
+    ).not.toBeNull();
   });
 
   it("rejects unknown fields on a pull response", () => {
