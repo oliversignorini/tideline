@@ -136,20 +136,17 @@ it("refuses a hook outside the Provider", () => {
   expect(() => renderHook(() => useCollection("note"))).toThrow(/inside <Provider>/);
 });
 
-it("types the hooks from the collection and command definitions", () => {
-  // Compile-time checks: `pnpm typecheck` fails if these stop holding.
-  function typed() {
-    const notes = useCollection("note");
-    expectTypeOf(notes[0]!.data).toEqualTypeOf<Note>();
-    // @ts-expect-error not a collection
-    useCollection("task");
+/** Compile-time checks, never run: `pnpm typecheck` fails if these stop holding. */
+export function typedHooks() {
+  const notes = useCollection("note");
+  expectTypeOf(notes[0]!.data).toEqualTypeOf<Note>();
+  // @ts-expect-error not a collection
+  useCollection("task");
 
-    const create = useCommand("notes.create");
-    expectTypeOf(create).parameter(1).toEqualTypeOf<{ id: string; title: string }>();
-    // @ts-expect-error args missing a field
-    void create("a", { id: "n1" });
-    // @ts-expect-error not a command
-    useCommand("notes.archive");
-  }
-  expect(typed).toBeTypeOf("function");
-});
+  const create = useCommand("notes.create");
+  expectTypeOf(create).parameter(1).toEqualTypeOf<{ id: string; title: string }>();
+  // @ts-expect-error args missing a field
+  void create("a", { id: "n1" });
+  // @ts-expect-error not a command
+  useCommand("notes.archive");
+}

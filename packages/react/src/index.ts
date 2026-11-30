@@ -1,5 +1,6 @@
 // React bindings: a Provider holding an open client, and hooks typed from the app's own
 // collection and command definitions. Every read is `useSyncExternalStore` on the local store.
+// Client-only: no server snapshot, since the local store exists only in the browser.
 import type { Applier, Commands, LocalStore, Sync, SyncStatus } from "@tideline/client";
 import type { RowRef, Scope, Uuid } from "@tideline/protocol";
 import {

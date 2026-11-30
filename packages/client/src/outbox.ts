@@ -120,7 +120,14 @@ export async function openOutbox(storage: Storage): Promise<Outbox> {
     update(transition) {
       queue = transition(queue);
       const saved = storage.write([{ type: "put", store: "outbox", key: KEY, value: queue }]);
-      for (const listener of listeners) listener();
+      for (const listener of listeners) {
+        // One broken subscriber must not hide the change from the rest or lose a save.
+        try {
+          listener();
+        } catch (error) {
+          console.error(error);
+        }
+      }
       return saved;
     },
     subscribe(listener) {

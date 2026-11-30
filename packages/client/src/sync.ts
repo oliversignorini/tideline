@@ -279,7 +279,14 @@ export async function openSync({
     )
       return;
     current = next;
-    for (const listener of listeners) listener();
+    for (const listener of listeners) {
+      // One broken subscriber must not hide the change from the rest or lose a save.
+      try {
+        listener();
+      } catch (error) {
+        console.error(error);
+      }
+    }
   };
 
   async function start() {
