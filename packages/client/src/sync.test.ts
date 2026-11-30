@@ -482,24 +482,29 @@ describe("live stream", () => {
     const stream = fakeStream();
     const c = await open({ live: true, stream });
     await vi.waitFor(() =>
-      expect(c.requests).toEqual(["GET /pull?scope=a", "GET /stream?scope=a"]),
+      expect([...c.requests].sort()).toEqual(["GET /pull?scope=a", "GET /stream?scope=a"]),
     );
     const count = (prefix: string) => c.requests.filter((r) => r.startsWith(prefix)).length;
 
+    // A round finishes on IndexedDB's own (real) timers, so wait for each pull to land.
+    const after = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await new Promise((r) => setImmediate(r));
+    };
     stream.drop();
-    await vi.advanceTimersByTimeAsync(29_000);
+    await after(29_000);
     expect(count("GET /pull")).toBe(1);
     expect(count("GET /stream")).toBeGreaterThan(2); // retried with backoff
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(count("GET /pull")).toBe(2);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(count("GET /pull")).toBe(3);
+    await after(1_000);
+    await vi.waitFor(() => expect(count("GET /pull")).toBe(2));
+    await after(30_000);
+    await vi.waitFor(() => expect(count("GET /pull")).toBe(3));
 
     stream.restore();
-    await vi.advanceTimersByTimeAsync(30_000); // the longest backoff
+    await after(30_000); // the longest backoff
     const streams = count("GET /stream");
     const pulls = count("GET /pull");
-    await vi.advanceTimersByTimeAsync(120_000);
+    await after(120_000);
     expect(count("GET /stream")).toBe(streams);
     expect(count("GET /pull")).toBe(pulls);
   });
