@@ -154,3 +154,105 @@ it("loses no command when the leader closes before its followers hear of it", as
   expect(pageErrors).toEqual([]);
   await context.close();
 }, 60_000);
+
+it("stays closed when closed in the middle of a takeover", async () => {
+  const context = await browser.newContext();
+  const [first, second] = [await context.newPage(), await context.newPage()];
+  const secondRequests: string[] = [];
+  const consoleErrors: string[] = [];
+  await open(first, []);
+  await first.waitForFunction(() => client.leading());
+  await open(second, secondRequests);
+  second.on("console", (m) => m.type() === "error" && consoleErrors.push(m.text()));
+
+  // Hold the follower's takeover at its last disk read (the outbox) until it is closed.
+  await second.evaluate(() => {
+    const real = IDBObjectStore.prototype.get;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    Object.assign(globalThis, { release, held: false });
+    IDBObjectStore.prototype.get = function (key) {
+      const request = real.call(this, key);
+      if (this.name !== "outbox") return request;
+      Object.assign(globalThis, { held: true });
+      let handler: ((e: Event) => void) | null = null;
+      Object.defineProperty(request, "onsuccess", {
+        set: (h) => (handler = h),
+        get: () => handler,
+      });
+      request.addEventListener("success", (e) => void gate.then(() => handler?.(e)));
+      return request;
+    };
+  });
+  await first.close();
+  await second.waitForFunction(() => (globalThis as unknown as { held: boolean }).held);
+  await second.evaluate(() => {
+    client.close();
+    (globalThis as unknown as { release: () => void }).release();
+  });
+  await second.waitForTimeout(500);
+
+  expect(await second.evaluate(() => client.leading())).toBe(false);
+  expect(secondRequests).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+  await context.close();
+}, 60_000);
+
+it("keeps a follower's command when the leader's disk write fails", async () => {
+  const context = await browser.newContext();
+  const [first, second] = [await context.newPage(), await context.newPage()];
+  await open(first, []);
+  await first.waitForFunction(() => client.leading());
+  await open(second, []);
+
+  // The leader's next outbox write fails; the command stays in its memory and is pushed.
+  await first.evaluate(() => {
+    const real = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name !== "outbox") return real.apply(this, args);
+      IDBObjectStore.prototype.put = real;
+      throw new Error("disk full");
+    };
+  });
+  await second.evaluate(() =>
+    client.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "disk full" }),
+  );
+  await second.evaluate(() => client.sync());
+  await Promise.all([shows(first, "disk full"), shows(second, "disk full")]);
+  expect(pageErrors).toEqual([]);
+  await context.close();
+}, 60_000);
+
+it("leads again after a failed start, so a lone tab still syncs", async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  // The sync loop's first cursor read fails once.
+  await page.addInitScript(() => {
+    const real = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      if (this.name === "meta" && String(key).startsWith("cursor:")) {
+        IDBObjectStore.prototype.get = real;
+        throw new Error("disk hiccup");
+      }
+      return real.call(this, key);
+    };
+  });
+  await open(page, []);
+  await elsewhere(crypto.randomUUID(), "lone tab");
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async () => {
+          await client.sync().catch(() => {});
+          return client.store
+            .collection("note")
+            .all()
+            .some((n) => n.data.title === "lone tab" && n.version > 0);
+        }),
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  expect(pageErrors).toEqual([]);
+  await context.close();
+}, 60_000);
