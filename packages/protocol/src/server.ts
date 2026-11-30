@@ -1,5 +1,5 @@
 // The reference server: docs/protocol.md in memory, for the browser core's tests and the conformance suite (D15).
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable, pipeline } from "node:stream";
 
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -86,6 +86,7 @@ interface StreamSub {
   close(): void;
 }
 const MAX_COMMANDS = 200;
+const MAX_BODY_BYTES = 1024 * 1024;
 
 const ajv = new Ajv2020({ allErrors: true });
 ajv.addSchema(schema);
@@ -198,7 +199,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     }
     for (const [k, row] of writes) {
       // A row deleted in the same transaction that created it never existed.
-      if (!row.data && !s.rows.has(k)) continue;
+      if (!row.data && !s.rows.get(k)?.data) continue;
       s.rows.set(k, row);
       s.log.push({ kind: row.kind, id: row.id, version: row.version });
     }
@@ -241,6 +242,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
           close: () => {
             streams.delete(sub!);
             clearInterval(ping);
+            // Ends the response, so the client sees the stream is down and polls.
+            controller.error(new Error("stream dropped"));
           },
         };
         streams.add(sub);
@@ -276,9 +279,12 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     }
 
     if (path === "POST /push") {
+      const text = await readBody(req);
+      if (text === null)
+        return fail(413, "batch_too_large", `At most ${MAX_BODY_BYTES} bytes per push.`);
       let body: unknown;
       try {
-        body = await req.json();
+        body = JSON.parse(text);
       } catch {
         return invalid("push body");
       }
@@ -295,6 +301,19 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     if (!scopeList.length || !scopeList.every((s) => isScope(s))) return invalid("stream query");
     if (!scopeList.every((s) => options.canRead(user, s))) return forbidden();
     return stream(scopeList);
+  }
+
+  /** The body as text, or null once it passes MAX_BODY_BYTES: the rest is never read. */
+  async function readBody(req: Request): Promise<string | null> {
+    if (Number(req.headers.get("content-length")) > MAX_BODY_BYTES) return null;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = req.body?.getReader();
+    for (let r = await reader?.read(); r && !r.done; r = await reader!.read()) {
+      if ((size += r.value.byteLength) > MAX_BODY_BYTES) return null;
+      chunks.push(r.value);
+    }
+    return Buffer.concat(chunks).toString("utf8");
   }
 
   const handle = async (req: Request) => {
@@ -319,17 +338,27 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       moved(scope);
     },
     listen(port) {
-      const http = createServer(async (req, res) => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) chunks.push(chunk as Buffer);
+      const serve = async (req: IncomingMessage, res: ServerResponse) => {
         const headers = new Headers();
         for (const [k, v] of Object.entries(req.headers))
           if (v !== undefined) headers.set(k, String(v));
+        const body = await new Promise<Uint8Array<ArrayBuffer> | undefined>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          req.on("data", (chunk: Buffer) => {
+            // Past the limit the rest is read and dropped, so the 413 reaches the client.
+            if (size > MAX_BODY_BYTES) return;
+            chunks.push(chunk);
+            if ((size += chunk.length) > MAX_BODY_BYTES) resolve(Buffer.concat(chunks));
+          });
+          req.on("end", () => resolve(chunks.length ? Buffer.concat(chunks) : undefined));
+          req.on("close", () => reject(new Error("request aborted")));
+        });
         const response = await handle(
           new Request(`http://${req.headers.host}${req.url}`, {
             method: req.method,
             headers,
-            body: chunks.length ? Buffer.concat(chunks) : undefined,
+            body,
           }),
         );
         response.headers.forEach((v, k) => res.setHeader(k, v));
@@ -341,7 +370,9 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
           res,
           () => {},
         );
-      });
+      };
+      // Nothing a client does (an aborted upload) may crash the process.
+      const http = createServer((req, res) => void serve(req, res).catch(() => res.destroy()));
       return new Promise((resolve) => {
         http.listen(port, "127.0.0.1", () => {
           const { port: bound } = http.address() as import("node:net").AddressInfo;

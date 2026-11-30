@@ -405,7 +405,7 @@ describe("push", () => {
     expect(first).toMatchObject([{ status: "accepted", seq: 1 }]);
     expect(await push("ann", "a", [command])).toEqual(first);
     expect(runs).toBe(1);
-    await events.close();
+    await expect(events.frame()).rejects.toThrow();
   });
 
   it("takes receipts back with a restore: older ones replay, later ones run again", async () => {
