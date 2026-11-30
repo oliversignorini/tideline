@@ -51,6 +51,10 @@ beforeEach(() => {
         tx.put("note", args.id as string, { title: "half" });
         throw new Error("boom");
       },
+      "notes.taken": (tx, args) => {
+        tx.put("note", args.id as string, { title: "half" });
+        throw new CommandError("slot_taken", "Someone booked it first.", "conflicted");
+      },
       "notes.mine": (tx) => {
         if (tx.user !== "ann") throw new CommandError("permission_denied");
       },
@@ -313,6 +317,15 @@ describe("push", () => {
     expect(page).toMatchObject({ seq: 0, rows: [] });
   });
 
+  it("answers conflicted with the host's code when a handler throws a conflicted CommandError, writing nothing", async () => {
+    const results = await push("ann", "a", [cmd("notes.taken", { id: randomUUID() })]);
+    expect(results).toMatchObject([
+      { status: "conflicted", code: "slot_taken", message: "Someone booked it first." },
+    ]);
+    const page = await pull("ann", { scope: "a" });
+    expect(page).toMatchObject({ seq: 0, rows: [] });
+  });
+
   it("conflicts on a stale base version, writes nothing and lists current versions", async () => {
     const id = await create("a");
     await push("ann", "a", [cmd("notes.rename", { id, title: "theirs" })]);
@@ -376,7 +389,8 @@ describe("push", () => {
       this: TextEncoder,
       text,
     ) {
-      if (text?.startsWith("event:")) throw new TypeError("stream closed");
+      if (text?.startsWith("event:") || text?.startsWith(": ping"))
+        throw new TypeError("stream closed");
       return encode.call(this, text);
     });
     const command = cmd("notes.create", { id: randomUUID(), title: "once" });
@@ -522,6 +536,31 @@ describe("stream", () => {
       vi.advanceTimersByTime(30_000);
       expect(await events.frame()).toBe(": ping");
       await events.close();
+    });
+
+    it("stops pinging a stream it dropped after a failed write", async () => {
+      const events = reader(await call("ann", "/stream?scope=a"));
+      await events.event();
+      const encode = TextEncoder.prototype.encode;
+      vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(function (
+        this: TextEncoder,
+        text,
+      ) {
+        if (text?.startsWith("event:") || text?.startsWith(": ping"))
+          throw new TypeError("stream closed");
+        return encode.call(this, text);
+      });
+      await create("a");
+      expect(vi.getTimerCount()).toBe(0);
+      expect(() => vi.advanceTimersByTime(30_000)).not.toThrow();
+      await events.close();
+    });
+
+    it("stops pinging when the client cancels the stream", async () => {
+      const events = reader(await call("ann", "/stream?scope=a"));
+      await events.event();
+      await events.close();
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 
