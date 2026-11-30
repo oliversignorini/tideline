@@ -78,6 +78,10 @@ describe("schema", () => {
     ).not.toBeNull();
   });
 
+  it("rejects an empty epoch", () => {
+    expect(validate("PullQuery", { scope: "s", since: 3, epoch: "" })).not.toBeNull();
+  });
+
   it("rejects unknown fields on a pull response", () => {
     const page = { scope: "s", seq: 0, epoch: "e", has_more: false, reset: false };
     expect(validate("PullResponse", { ...page, rows: [], deleted: [] })).toBeNull();
