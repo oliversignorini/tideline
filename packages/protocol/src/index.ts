@@ -1,1 +1,90 @@
-export {};
+// The wire shapes of docs/protocol.md. Keep these, protocol.schema.json and the doc in step.
+import schema from "./protocol.schema.json";
+
+export { schema };
+
+/** A UUID string. Created rows use UUIDv7; command ids too (D11). */
+export type Uuid = string;
+/** Whatever the host app isolates by: an org, a project, a household (D8). */
+export type Scope = string;
+
+/** A row's identity at one version. Also a tombstone, and a command's base version. */
+export interface RowRef {
+  kind: string;
+  id: Uuid;
+  version: number;
+}
+
+export interface Row extends RowRef {
+  data: Record<string, unknown>;
+}
+
+export type Tombstone = RowRef;
+
+/** `GET {base}/pull`, as query parameters. */
+export interface PullQuery {
+  scope: Scope;
+  since?: number;
+  epoch?: string;
+  limit?: number;
+}
+
+export interface PullResponse {
+  scope: Scope;
+  /** Send back as `since`. */
+  seq: number;
+  /** Send back as `epoch`. */
+  epoch: string;
+  /** More changes wait past `seq`: pull again now. */
+  has_more: boolean;
+  /** Drop the scope's local copy, then keep this page and the ones after it. */
+  reset: boolean;
+  rows: Row[];
+  deleted: Tombstone[];
+}
+
+export interface Command {
+  id: Uuid;
+  name: string;
+  args: Record<string, unknown>;
+  /** Rows the command was based on; a mismatch is `conflicted`. Absent: last write wins. */
+  base_versions?: RowRef[];
+}
+
+/** `POST {base}/push`. */
+export interface PushRequest {
+  scope: Scope;
+  commands: Command[];
+}
+
+export type ReceiptStatus = "accepted" | "rejected" | "conflicted";
+
+export type Receipt =
+  | { id: Uuid; status: "accepted"; seq: number; result?: Record<string, unknown> }
+  | {
+      id: Uuid;
+      status: "rejected" | "conflicted";
+      code: string;
+      message?: string;
+      result?: Record<string, unknown>;
+    };
+
+export interface PushResponse {
+  results: Receipt[];
+}
+
+/** The `data` of a `seq` event on `GET {base}/stream`. */
+export interface StreamEvent {
+  scope: Scope;
+  seq: number;
+  epoch: string;
+}
+
+export type ErrorCode =
+  "unauthenticated" | "scope_forbidden" | "invalid_request" | "batch_too_large" | "internal_error";
+
+export interface ErrorResponse {
+  error: { code: ErrorCode; message: string };
+}
+
+export type OutboxState = "queued" | "sent" | "accepted" | "rejected" | "conflicted" | "superseded";
