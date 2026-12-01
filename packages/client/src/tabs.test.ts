@@ -104,11 +104,10 @@ it("syncs from one tab, shows every change in both, and hands over when it close
   await open(second, secondRequests);
   expect(await second.evaluate(() => client.leading())).toBe(false);
 
-  // A command in the follower reaches the server through the leader.
+  // A command in the follower reaches the server through the leader, which pushes it unasked.
   await second.evaluate(() =>
     client.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "from second" }),
   );
-  await second.evaluate(() => client.sync());
   await Promise.all([shows(first, "from second"), shows(second, "from second")]);
 
   // Another device's change reaches both tabs.
