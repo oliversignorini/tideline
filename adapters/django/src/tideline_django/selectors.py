@@ -33,8 +33,9 @@ def changes_since(
 
     The client's copy is from before the scope's data was replaced when its
     ``epoch`` is missing or not the current one (a reseed), or its ``since`` is
-    past the scope's last change (a restore), or the host bumped the epoch
-    (``bump_epoch``). It reads from 0 again, with ``reset`` so it drops its old
+    past the scope's last change, or the host bumped the epoch (``bump_epoch``,
+    which a host must call after a restore: the restored log keeps the old
+    epoch). It reads from 0 again, with ``reset`` so it drops its old
     copy first."""
     log = Change.objects.filter(scope=scope)
     # The log's first entry is new whenever the data is replaced. An empty
@@ -53,7 +54,7 @@ def changes_since(
     )
     has_more = len(entries) > limit
     entries = entries[:limit]
-    # The rows this page names, by kind, in first-change order.
+    # The rows this page names, by kind, in first-change order (a dict as an ordered set).
     named: dict[str, dict[UUID, None]] = {}
     for _, kind, object_id in entries:
         named.setdefault(kind, {})[object_id] = None

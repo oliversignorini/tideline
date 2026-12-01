@@ -39,6 +39,10 @@ def record_change(*, scope: str, kind: str, object_id: UUID | str, version: int)
 
 def bump_epoch(*, scope: str) -> None:
     """Start every client of ``scope`` over (D9). Call it when who may see what
-    in the scope changes: v1 has no per-row retroactive removal."""
+    in the scope changes (v1 has no per-row retroactive removal), and after
+    restoring the scope's data from a backup: a restore brings back the same
+    change log, so the epoch cannot move by itself. Without the bump, only a
+    client whose ``since`` is past the restored last ``seq`` resets, and only
+    until new writes pass it; the rest keep a diverged copy."""
     with connection.cursor() as cursor:
         cursor.execute(_BUMP_EPOCH, [scope])

@@ -14,6 +14,7 @@ class Migration(migrations.Migration):
             fields=[
                 ("scope", models.CharField(max_length=128, primary_key=True, serialize=False)),
                 ("last_seq", models.BigIntegerField(default=0)),
+                ("epoch_bumps", models.PositiveIntegerField(default=0)),
             ],
         ),
         migrations.CreateModel(
