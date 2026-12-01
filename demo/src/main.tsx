@@ -19,9 +19,15 @@ function Notes() {
   const rename = useCommand("notes.rename");
   const remove = useCommand("notes.delete");
   const [title, setTitle] = useState("");
+  const [failed, setFailed] = useState<string>();
 
-  // The client pushes by itself; a rejected run only means the command isn't on disk yet.
-  const send = (queued: Promise<unknown>) => queued.catch((error: unknown) => console.error(error));
+  // The client pushes by itself. A rejected run is a real failure: the applier threw or the
+  // command could not be saved, so it will never be sent. Show it.
+  const send = (queued: Promise<unknown>) =>
+    queued.then(
+      () => setFailed(undefined),
+      (error: unknown) => setFailed(error instanceof Error ? error.message : String(error)),
+    );
 
   const add = (event: FormEvent) => {
     event.preventDefault();
@@ -42,6 +48,7 @@ function Notes() {
           </span>
         ) : null}
       </p>
+      {failed ? <p role="alert">Not saved: {failed}</p> : null}
       <form onSubmit={add}>
         <input aria-label="New note" value={title} onChange={(e) => setTitle(e.target.value)} />
         <button>Add</button>
