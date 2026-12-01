@@ -9,7 +9,9 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "fake-indexeddb": "^6.2.8"
+    "fake-indexeddb": "^6.2.8",
+    "playwright-core": "^1.65.1",
+    "vite": "^8.4.0"
   },
   "dependencies": {
     "@tideline/protocol": "workspace:*"

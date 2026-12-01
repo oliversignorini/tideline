@@ -6,7 +6,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "bootstrap": "pnpm install --frozen-lockfile && uv sync --frozen --directory adapters/django",
+    "bootstrap": "pnpm install --frozen-lockfile && uv sync --frozen --directory adapters/django && pnpm --filter @tideline/client exec playwright-core install chromium",
     "lint": "eslint . && prettier --check . && uv run --locked --directory adapters/django ruff check . && uv run --locked --directory adapters/django ruff format --check .",
     "typecheck": "pnpm -r typecheck",
     "check": "pnpm lint && pnpm typecheck",

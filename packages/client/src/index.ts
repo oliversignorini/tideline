@@ -18,3 +18,5 @@ export {
 export type { Outbox, OutboxEntry } from "./outbox";
 export { openSync, SyncError } from "./sync";
 export type { Network, Sync, SyncStatus } from "./sync";
+export { openClient } from "./tabs";
+export type { Client } from "./tabs";

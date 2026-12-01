@@ -108,7 +108,7 @@ export interface Outbox {
 // shortcut: the whole queue is one value, rewritten on every update, so order and
 // atomicity come free; key it per command if outboxes grow past a few hundred entries.
 // Single writer per database: each update overwrites the queue with this tab's copy,
-// so two tabs writing would drop each other's commands. Only the syncing tab (D13)
+// so two tabs writing would drop each other's commands. Only the syncing tab (D13, tabs.ts)
 // may open it, or make update a read-modify-write inside one transaction.
 const KEY = "queue";
 
