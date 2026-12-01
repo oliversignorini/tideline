@@ -350,6 +350,7 @@ export async function openSync({
 
   async function start() {
     clearTimeout(timer);
+    timer = undefined;
     try {
       await round();
       attempt = 0;
@@ -365,7 +366,10 @@ export async function openSync({
       }
       // A 400 on pull is a client bug: retrying asks the same thing again. The next sync() tries.
       else if (!closed && code !== "invalid_request")
-        timer = setTimeout(kick, retryDelay(attempt++));
+        timer = setTimeout(() => {
+          timer = undefined;
+          kick();
+        }, retryDelay(attempt++));
       throw error;
     } finally {
       running = undefined;
@@ -447,11 +451,12 @@ export async function openSync({
     kick();
     if (live) void listen();
   });
-  // A write syncs in the background (D1): a queued command schedules one push for its burst.
+  // A write syncs in the background (D1): a queued command schedules one push for its burst,
+  // unless a failure backoff is pending; then it waits for that retry.
   let pushTimer: ReturnType<typeof setTimeout> | undefined;
   const unsubscribeOutbox = outbox.subscribe(() => {
     report();
-    if (pushTimer || !outbox.all().some((e) => e.state === "queued")) return;
+    if (pushTimer || timer || !outbox.all().some((e) => e.state === "queued")) return;
     pushTimer = setTimeout(() => {
       pushTimer = undefined;
       kick();
