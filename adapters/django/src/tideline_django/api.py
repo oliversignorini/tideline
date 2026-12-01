@@ -9,13 +9,19 @@ The host decides who may see what, through ``settings.TIDELINE``:
 - ``ROWS``: ``{kind: (scope, ids) -> rows}``, the live rows of each kind (selectors).
 - ``COMMANDS``: ``{name: (user, scope, args) -> result | None}``, the command
   registry the host fills (services.Handler).
+- ``REDIS_URL``: the stream's broker (``tideline_django.stream``). Unset, a
+  write only reaches streams in its own process.
+
+The stream needs ASGI; under WSGI it answers 503 and clients poll.
 """
 
 import json
 from typing import Annotated, Any
 
+from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.http import HttpRequest, HttpResponse
+from django.core.handlers.asgi import ASGIRequest
+from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
 from django.utils.module_loading import import_string
 from ninja import NinjaAPI, Query, Schema
 from ninja.errors import ValidationError
@@ -23,6 +29,7 @@ from pydantic import ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticError
 
 from tideline_django import selectors, services
+from tideline_django.stream import events
 
 api = NinjaAPI(urls_namespace="tideline", docs_url=None)
 
@@ -153,14 +160,26 @@ def push(request: HttpRequest) -> dict[str, Any]:
     return {"results": results}
 
 
-@api.get("/stream")
-def stream(request: HttpRequest) -> None:
-    # shortcut: checks the query and access but never opens a stream, so the
-    # client counts it as down and polls (docs/protocol.md, "Stream"); #20 adds the SSE body.
+def _stream_scopes(request: HttpRequest) -> list[str]:
     user = _user(request)
     scopes = request.GET.getlist("scope")
     if not scopes or set(request.GET) != {"scope"} or not all(len(s) <= 128 for s in scopes):
         raise ProtocolError(400, "invalid_request", "Malformed stream query.")
     for scope in scopes:
         _may_read(user, scope)
-    raise ProtocolError(503, "stream_unavailable", "No live stream yet: poll.")
+    return scopes
+
+
+@api.get("/stream")
+async def stream(request: HttpRequest) -> HttpResponse:
+    # The hooks may touch the database, which async code can't.
+    scopes = await sync_to_async(_stream_scopes)(request)
+    if not isinstance(request, ASGIRequest):
+        # A held-open stream would take a sync worker for its whole life:
+        # answer "down" and the client polls (docs/protocol.md, "Stream").
+        raise ProtocolError(503, "stream_unavailable", "The stream needs ASGI: poll.")
+    response = StreamingHttpResponse(events(scopes), content_type="text/event-stream")
+    response["Cache-Control"] = "no-cache"
+    # Tells a reverse proxy not to buffer it (keel's footgun 2).
+    response["X-Accel-Buffering"] = "no"
+    return response

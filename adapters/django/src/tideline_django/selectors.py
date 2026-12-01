@@ -24,6 +24,20 @@ def _rows_hook(kind: str) -> RowsHook:
     return hook
 
 
+def _epoch(scope: str) -> str:
+    # The log's first entry is new whenever the data is replaced. An empty
+    # scope still needs an epoch; "0" is no entry's id.
+    first = Change.objects.filter(scope=scope).order_by("seq").values_list("id", flat=True).first()
+    bumps = SyncCounter.objects.filter(scope=scope).values_list("epoch_bumps", flat=True).first()
+    return f"{first or 0}.{bumps or 0}"
+
+
+def position(scope: str) -> tuple[int, str]:
+    """Where ``scope`` is now: its last change's ``seq`` and its epoch, as the stream sends them."""
+    last = Change.objects.filter(scope=scope).aggregate(last=Max("seq"))["last"]
+    return last or 0, _epoch(scope)
+
+
 def changes_since(
     scope: str, since: int = 0, limit: int = DEFAULT_LIMIT, epoch: str | None = None
 ) -> dict[str, Any]:
@@ -38,11 +52,7 @@ def changes_since(
     epoch). It reads from 0 again, with ``reset`` so it drops its old
     copy first."""
     log = Change.objects.filter(scope=scope)
-    # The log's first entry is new whenever the data is replaced. An empty
-    # scope still needs an epoch; "0" is no entry's id.
-    first = log.order_by("seq").values_list("id", flat=True).first()
-    bumps = SyncCounter.objects.filter(scope=scope).values_list("epoch_bumps", flat=True).first()
-    current_epoch = f"{first or 0}.{bumps or 0}"
+    current_epoch = _epoch(scope)
     reset = since > 0 and (epoch != current_epoch or not log.filter(seq__gte=since).exists())
     if reset:
         since = 0
