@@ -38,7 +38,7 @@ const write = (scope: string, n: number, title: string | null) =>
         .insert(notes)
         .values({ id: id(n), scope, title })
         .onConflictDoUpdate({ target: notes.id, set: { title } });
-    return recordChange(tx, { scope, kind: "note", id: id(n) });
+    return recordChange(tx, { scope, kind: "note", id: id(n), deleted: title === null });
   });
 
 describe("recordChange", () => {
@@ -90,11 +90,23 @@ describe("pull", () => {
     return (await res.json()) as PullResponse;
   };
 
-  it("bootstraps an empty scope at seq 0 with an epoch", async () => {
+  it("bootstraps an empty scope at seq 0 with an epoch, writing nothing", async () => {
     const page = await pull("scope=a");
     expect(page).toMatchObject({ scope: "a", seq: 0, has_more: false, reset: false });
     expect(page.epoch).toMatch(/.+/);
     expect((await pull("scope=a")).epoch).toBe(page.epoch);
+    expect(await db.select().from(tidelineSchema.tidelineCounters)).toEqual([]);
+  });
+
+  it("tombstones only what the log says was deleted, never a row the hook left out", async () => {
+    await write("a", 1, "one");
+    await db
+      .update(notes)
+      .set({ scope: "elsewhere" })
+      .where(eq(notes.id, id(1)));
+    const page = await pull("scope=a");
+    expect(page.rows).toEqual([]);
+    expect(page.deleted).toEqual([]);
   });
 
   it("returns each changed row once at its current version, and tombstones", async () => {
