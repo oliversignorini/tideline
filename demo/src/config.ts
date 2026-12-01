@@ -4,7 +4,7 @@
 // server as two devices would, not as two tabs of one device. `?url=` is the adapter's base URL
 // (default `/api`, the dev server's proxy to TIDELINE_URL; another origin must allow CORS),
 // `?schema=` its schema hash (default `1`), and `?auth=` the authorization header (default
-// `Bearer <user>`; empty sends none, for an adapter that reads a session cookie).
+// `Bearer <user>`; empty sends none, for an adapter behind the proxy that reads a cookie).
 export function demoConfig(search: string) {
   const params = new URLSearchParams(search);
   const user = params.get("user") ?? "ann";
