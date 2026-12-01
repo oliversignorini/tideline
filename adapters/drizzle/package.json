@@ -12,11 +12,16 @@
     "test": "vitest run --dir src"
   },
   "dependencies": {
-    "@tideline/protocol": "workspace:*",
-    "drizzle-orm": "0.45.4"
+    "@tideline/protocol": "workspace:*"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.1",
-    "drizzle-kit": "0.31.11"
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "0.45.4"
   }
 }

@@ -16,6 +16,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - `packages/client`: browser core: local store, outbox, sync loop, live stream, multi-tab.
 - `packages/react`: React bindings.
 - `adapters/django`, `adapters/drizzle`: server adapters. Each must pass the conformance suite.
+- `adapters/drizzle/demo`: the Next project the Drizzle adapter is checked against. With `DATABASE_URL` set (`.env.example`): `pnpm --filter @tideline/drizzle-demo db:push`, then `... dev`; base URL `http://localhost:3000/api/tideline`. Its push is a stand-in until #22.
 - `demo/`: one small app run against every adapter. `pnpm reference-server`, then `TIDELINE_URL=<base-url> pnpm --filter @tideline/demo dev` (default `http://127.0.0.1:4100`); `?device=2` makes a second window of one browser its own device; `?user=bob&scope=b` switches the demo user.
 
 ## Rules

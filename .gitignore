@@ -22,3 +22,7 @@ coverage/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Next
+.next/
+next-env.d.ts
