@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import cache
@@ -27,7 +28,7 @@ from typing import Any, Protocol
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from redis import Redis
 from redis import asyncio as aioredis
 
@@ -147,7 +148,12 @@ def _frame(event: dict[str, Any]) -> bytes:
 
 
 def _positions(scopes: list[str]) -> dict[str, tuple[int, str]]:
-    return {scope: selectors.position(scope) for scope in scopes}
+    try:
+        return {scope: selectors.position(scope) for scope in scopes}
+    finally:
+        # A stream lives for hours: between pokes it must not hold a DB connection.
+        if not connection.in_atomic_block:
+            connection.close()
 
 
 async def events(scopes: list[str]) -> AsyncIterator[bytes]:
@@ -160,7 +166,7 @@ async def events(scopes: list[str]) -> AsyncIterator[bytes]:
     scopes = list(dict.fromkeys(scopes))
     async with broker().listen(scopes) as wait:
         sent: dict[str, tuple[int, str]] = {}
-        moved = scopes
+        moved, read_all_at = scopes, time.monotonic()
         while True:
             for scope, now in (await sync_to_async(_positions)(moved)).items():
                 if sent.get(scope) != now:
@@ -169,5 +175,9 @@ async def events(scopes: list[str]) -> AsyncIterator[bytes]:
             poked = await wait(HEARTBEAT_SECONDS)
             if poked is None:
                 yield b": ping\n\n"
-            # A quiet spell re-reads every scope, so a lost poke costs at most one heartbeat.
-            moved = scopes if poked is None else [poked]
+            # Every scope is re-read once a heartbeat however busy the others are,
+            # so a lost poke costs at most one heartbeat.
+            if poked is None or time.monotonic() - read_all_at >= HEARTBEAT_SECONDS:
+                moved, read_all_at = scopes, time.monotonic()
+            else:
+                moved = [poked]
