@@ -24,4 +24,4 @@ coverage/
 Thumbs.db
 
 # Django demo project
-adapters/django/demo/demo.sqlite3
+adapters/django/demo/*.sqlite3*
