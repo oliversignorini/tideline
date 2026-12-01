@@ -106,14 +106,28 @@ export async function openClient({
     },
   };
 
+  // Kept here, not on `queue`: a takeover replaces `queue`, and sync's status must still hear.
+  const listeners = new Set<() => void>();
   const outbox: Outbox = {
     all: () => queue.all(),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     update(transition) {
       const before = queue.all();
       const next = transition(before);
       if (leading) {
         const saved = queue.update(() => next);
         post({ type: "outbox", queue: next });
+        for (const listener of listeners) {
+          // One broken subscriber must not hide the change from the rest or lose a save.
+          try {
+            listener();
+          } catch (error) {
+            console.error(error);
+          }
+        }
         return saved;
       }
       // shortcut: a follower only appends (commands.run); changing queued commands
