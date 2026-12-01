@@ -1,0 +1,91 @@
+// The notes demo: `?user=ann&scope=a` (the defaults) picks the reference server's demo user.
+import { openClient, type Client } from "@tideline/client";
+import { useState, type FormEvent } from "react";
+import { createRoot } from "react-dom/client";
+
+import { appliers, collections, Provider, useCollection, useCommand, useSyncStatus } from "./notes";
+
+const params = new URLSearchParams(location.search);
+const user = params.get("user") ?? "ann";
+const scope = params.get("scope") ?? "a";
+
+function Notes({ client }: { client: Client }) {
+  const notes = useCollection("note");
+  const status = useSyncStatus();
+  const create = useCommand("notes.create");
+  const rename = useCommand("notes.rename");
+  const remove = useCommand("notes.delete");
+  const [title, setTitle] = useState("");
+
+  // shortcut: a run doesn't push by itself, so each edit asks for a sync; fine for a demo.
+  const send = (queued: Promise<unknown>) =>
+    queued.then(() => client.sync()).catch((error: unknown) => console.error(error));
+
+  const add = (event: FormEvent) => {
+    event.preventDefault();
+    if (!title.trim()) return;
+    void send(create(scope, { id: crypto.randomUUID(), title: title.trim() }));
+    setTitle("");
+  };
+
+  return (
+    <main>
+      <h1>Notes</h1>
+      <p role="status">
+        <span>{status.online ? "online" : "offline"}</span> · <span>{status.pending} waiting</span>
+        {status.error ? (
+          <span>
+            {" "}
+            · {status.error instanceof Error ? status.error.message : String(status.error)}
+          </span>
+        ) : null}
+      </p>
+      <form onSubmit={add}>
+        <input aria-label="New note" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <button>Add</button>
+      </form>
+      <ul>
+        {[...notes]
+          .sort((a, b) => a.id.localeCompare(b.id))
+          .map((note) => (
+            <li key={note.id}>
+              {/* Keyed by title, so another window's rename replaces what is shown. */}
+              <input
+                key={note.data.title}
+                aria-label={`Note: ${note.data.title}`}
+                defaultValue={note.data.title}
+                onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                onBlur={(e) => {
+                  const next = e.currentTarget.value.trim();
+                  if (next && next !== note.data.title)
+                    void send(rename(scope, { id: note.id, title: next }));
+                }}
+              />{" "}
+              {note.version === 0 ? <small>not sent</small> : null}{" "}
+              <button
+                aria-label={`Delete ${note.data.title}`}
+                onClick={() => void send(remove(scope, { id: note.id }))}
+              >
+                Delete
+              </button>
+            </li>
+          ))}
+      </ul>
+    </main>
+  );
+}
+
+const client = await openClient({
+  name: `tideline-demo-${user}-${scope}`,
+  schemaHash: "1",
+  url: "/api",
+  scopes: [scope],
+  headers: { authorization: `Bearer ${user}` },
+  collections,
+  appliers,
+});
+createRoot(document.getElementById("root")!).render(
+  <Provider client={client}>
+    <Notes client={client} />
+  </Provider>,
+);
