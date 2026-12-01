@@ -155,10 +155,12 @@ export async function openClient({
         // A failed disk write still leaves the command in memory, pushed like the rest
         // (Outbox.update); the follower's run rejects as this tab's own would, so it isn't
         // taken as durable.
-        outbox.update((q) => [...q, ...fresh]).then(
-          () => post({ type: "ran", ids }),
-          (error: unknown) => post({ type: "ran", ids, error: String(error) }),
-        );
+        outbox
+          .update((q) => [...q, ...fresh])
+          .then(
+            () => post({ type: "ran", ids }),
+            (error: unknown) => post({ type: "ran", ids, error: String(error) }),
+          );
         commands.rebase();
         continue;
       }

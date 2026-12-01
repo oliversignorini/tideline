@@ -218,9 +218,10 @@ it("keeps a follower's command when the leader's disk write fails", async () => 
   });
   // Not on disk, so not durable: the follower's run rejects, as the leader's own would.
   const ran = await second.evaluate(() =>
-    client.commands
-      .run("a", "notes.create", { id: crypto.randomUUID(), title: "disk full" })
-      .then(() => "resolved", (e: Error) => e.message),
+    client.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "disk full" }).then(
+      () => "resolved",
+      (e: Error) => e.message,
+    ),
   );
   expect(ran).toContain("disk full");
   await second.evaluate(() => client.sync());
