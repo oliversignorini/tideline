@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import "fake-indexeddb/auto";
 
+import * as workers from "node:worker_threads";
+
 import { collection, openClient, type ApplierTx, type Network } from "@tideline/client";
 import { createDemoServer } from "@tideline/protocol/demo";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
@@ -22,6 +24,11 @@ const appliers = {
 const { Provider, useCollection, useCommand, useSyncStatus } = createTideline({
   collections,
   appliers,
+});
+
+// jsdom has no Web Locks; Node's are the same API (missing from its types here).
+Object.defineProperty(navigator, "locks", {
+  value: (workers as unknown as { locks: LockManager }).locks,
 });
 
 let online = true;

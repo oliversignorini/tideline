@@ -1,7 +1,6 @@
-// React bindings: a Provider holding an open client, and hooks typed from the app's own
-// collection and command definitions. Every read is `useSyncExternalStore` on the local store.
-// Client-only: no server snapshot, since the local store exists only in the browser.
-import type { Applier, Commands, LocalStore, Sync, SyncStatus } from "@tideline/client";
+// React bindings: a Provider holding the client `openClient` returns, and hooks typed from the
+// app's own collection and command definitions. Every read is `useSyncExternalStore`.
+import type { AnyApplier, Client, Collections, DataOf } from "@tideline/client";
 import type { RowRef, Scope, Uuid } from "@tideline/protocol";
 import {
   createContext,
@@ -12,28 +11,26 @@ import {
   type ReactNode,
 } from "react";
 
-/** What the Provider holds: the pieces `@tideline/client` opens. */
-export interface Client {
-  store: LocalStore;
-  commands: Commands;
-  sync: Sync;
-}
-
 /** A row of `kind` with its data typed. */
 export interface TypedRow<Kind extends string, Data> extends RowRef {
   kind: Kind;
   data: Data;
 }
 
+// shortcut: the local store exists only in the browser, so a server render shows no rows and
+// an offline, idle status; hydrate-from-server data would need a server snapshot API.
+const NO_ROWS: readonly never[] = [];
+const SERVER_STATUS = { online: false, pending: 0, error: undefined };
+
 /**
- * Makes the Provider and hooks for one app. `Collections` maps each kind to its row data;
- * `Appliers` is the type of the appliers object passed to `openCommands`, so a command's args
- * are its applier's.
+ * Makes the Provider and hooks for one app from its definitions: the same `collections` and
+ * `appliers` it opens the client with, so a collection's rows and a command's args are typed.
  */
 export function createTideline<
-  Collections extends Record<string, unknown>,
-  Appliers extends Record<string, Applier<never>>,
->() {
+  C extends Collections,
+  Appliers extends Record<string, AnyApplier>,
+>(definitions: { collections: C; appliers: Appliers }) {
+  void definitions; // only their types are used
   const Context = createContext<Client | null>(null);
 
   function useClient() {
@@ -47,15 +44,16 @@ export function createTideline<
   }
 
   /** Every row of `kind`, pending commands' effects included. Re-renders when it changes. */
-  function useCollection<Kind extends keyof Collections & string>(
+  function useCollection<Kind extends keyof C & string>(
     kind: Kind,
-  ): readonly TypedRow<Kind, Collections[Kind]>[] {
+  ): readonly TypedRow<Kind, DataOf<C, Kind>>[] {
     const collection = useClient().store.collection(kind);
-    // The store holds whatever the server sent; the type is the app's word for it.
-    return useSyncExternalStore(collection.subscribe, collection.all) as readonly TypedRow<
-      Kind,
-      Collections[Kind]
-    >[];
+    // The store holds whatever the server sent; the definition is the app's word for it.
+    return useSyncExternalStore(
+      collection.subscribe,
+      collection.all,
+      () => NO_ROWS,
+    ) as readonly TypedRow<Kind, DataOf<C, Kind>>[];
   }
 
   /** Runs `name`: the result shows at once, the promise gives the command id once queued. */
@@ -72,9 +70,9 @@ export function createTideline<
   }
 
   /** Online, how many commands wait for the server, and why the last sync failed. */
-  function useSyncStatus(): SyncStatus {
-    const { sync } = useClient();
-    return useSyncExternalStore(sync.subscribe, sync.status);
+  function useSyncStatus() {
+    const client = useClient();
+    return useSyncExternalStore(client.subscribe, client.status, () => SERVER_STATUS);
   }
 
   return { Provider, useCollection, useCommand, useSyncStatus };

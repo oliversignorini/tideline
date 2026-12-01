@@ -26,6 +26,7 @@ From the 2026-11-30 session with Ollie (Linear design video, sync engine researc
 - **D14. Local schema changes.** The store records a schema hash. A different hash clears the local copy and bootstraps again; pending outbox commands are kept. No local migrations in v1.
 - **D15. One contract, tested once.** A conformance suite drives any adapter over HTTP. An adapter is done when the suite passes against its demo app. A reference in-memory server in TypeScript passes it too and is what the browser core is tested against.
 - **D16. Out of the first version.** Partial or lazy sync (a scope bootstraps whole), merging concurrent text edits, undo/redo. Laravel, Supabase, Vue bindings and the Expo SQLite storage driver wait for milestone 4.
+- **D17. Collection definitions.** An app defines each collection's row data once, `{ note: collection<Note>() }`, a type-only definition with no runtime check (the server owns validation). It types `ApplierTx`, so an applier writes what the definition says, and `createTideline({ collections, appliers })` derives the React hooks' types from the same objects the app opens the client with.
 
 ## Open
 

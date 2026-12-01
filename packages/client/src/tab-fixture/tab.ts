@@ -1,9 +1,9 @@
 // One browser tab of the many-tabs test (tabs.test.ts): a client on the notes demo, as ann.
-import { collection, openClient, type ApplierTx } from "../index";
+import { openClient, type ApplierTx, type CollectionDef } from "../index";
 
-const collections = { note: collection<{ title: string }>() };
+type Collections = { note: CollectionDef<{ title: string }> };
 const appliers = {
-  "notes.create": (tx: ApplierTx<typeof collections>, args: { id: string; title: string }) =>
+  "notes.create": (tx: ApplierTx<Collections>, args: { id: string; title: string }) =>
     tx.put("note", args.id, { title: args.title }),
 };
 

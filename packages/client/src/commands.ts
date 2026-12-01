@@ -7,18 +7,39 @@ import type { Row, RowRef, Scope, Uuid } from "@tideline/protocol";
 import type { Outbox, OutboxEntry } from "./outbox";
 import type { LocalStore } from "./store";
 
-/** The reference server's handler transaction, less `user`: the client doesn't know it. */
-export interface ApplierTx {
+/** A collection definition: the row data of one kind. Type-only; the server still decides. */
+export interface CollectionDef<Data extends object = Record<string, unknown>> {
+  readonly data?: Data;
+}
+/** Defines a collection whose rows hold `Data`: `{ note: collection<Note>() }`. */
+export const collection = <Data extends object>(): CollectionDef<Data> => ({});
+/** An app's collection definitions, by kind. */
+export type Collections = Record<string, CollectionDef<object>>;
+/** The row data a collection definition gives its kind. */
+export type DataOf<C extends Collections, Kind extends keyof C> = NonNullable<C[Kind]["data"]>;
+
+/** The reference server's handler transaction, less `user`: the client doesn't know it.
+ * Typed by the app's collection definitions, so an applier writes what they say. */
+export interface ApplierTx<C extends Collections = Record<string, CollectionDef>> {
   scope: Scope;
-  get(kind: string, id: string): { version: number; data: Record<string, unknown> } | undefined;
-  put(kind: string, id: string, data: Record<string, unknown>): void;
-  delete(kind: string, id: string): void;
+  get<Kind extends keyof C & string>(
+    kind: Kind,
+    id: string,
+  ): { version: number; data: DataOf<C, Kind> } | undefined;
+  put<Kind extends keyof C & string>(kind: Kind, id: string, data: DataOf<C, Kind>): void;
+  delete(kind: keyof C & string, id: string): void;
 }
 
 /** Throws to refuse the command; its writes then show nothing. Re-run on every rebuild, so
  * it must be pure: everything from `tx` and `args` (generate ids before `run`). `Args` types
  * the command for the React bindings; the server still validates what it receives. */
-export type Applier<Args = Record<string, unknown>> = (tx: ApplierTx, args: Args) => unknown;
+export type Applier<
+  Args = Record<string, unknown>,
+  C extends Collections = Record<string, CollectionDef>,
+> = (tx: ApplierTx<C>, args: Args) => unknown;
+
+/** Any applier, however its `tx` and `args` are typed: what `openCommands` takes. */
+export type AnyApplier = (tx: never, args: never) => unknown;
 
 export interface Commands {
   /** Shows the result at once and queues the command; the promise gives its id once it is
@@ -48,8 +69,7 @@ export function openCommands({
 }: {
   store: LocalStore;
   outbox: Outbox;
-  /** Typed appliers are accepted as they are; `never` takes any `Args`. */
-  appliers: Record<string, Applier<never>>;
+  appliers: Record<string, AnyApplier>;
 }): Commands {
   // shortcut: every rebuild replays the whole live outbox; fine for a few hundred commands,
   // apply incrementally on run if outboxes grow past that.
@@ -92,7 +112,8 @@ export function openCommands({
       try {
         const applier = appliers[command.name];
         if (!applier) throw new Error(`No applier for command "${command.name}".`);
-        applier(tx, structuredClone(command.args) as never);
+        // Typed by the app's own definitions; the server validates what it receives.
+        applier(tx as never, structuredClone(command.args) as never);
       } catch (error) {
         // On a rebuild the server decides: a command that no longer applies shows nothing.
         if (entry === strict) throw error;

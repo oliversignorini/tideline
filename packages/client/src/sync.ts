@@ -25,7 +25,7 @@ export interface Network {
 }
 
 /** The browser's: `navigator.onLine` and the window's `online` and `offline` events. */
-const browserNetwork: Network = {
+export const browserNetwork: Network = {
   online: () => globalThis.navigator?.onLine ?? true,
   subscribe(onChange) {
     for (const type of ["online", "offline"]) globalThis.addEventListener?.(type, onChange);
