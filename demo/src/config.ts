@@ -9,12 +9,13 @@ export function demoConfig(search: string) {
   const params = new URLSearchParams(search);
   const user = params.get("user") ?? "ann";
   const auth = params.get("auth") ?? `Bearer ${user}`;
+  const headers: Record<string, string> = auth ? { authorization: auth } : {};
   return {
     user,
     scope: params.get("scope") ?? "a",
     device: params.get("device") ?? "",
     url: params.get("url") ?? "/api",
     schemaHash: params.get("schema") ?? "1",
-    headers: auth ? { authorization: auth } : {},
+    headers,
   };
 }
