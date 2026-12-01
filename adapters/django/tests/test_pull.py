@@ -97,6 +97,18 @@ def test_a_delete_is_a_tombstone_at_its_version() -> None:
         assert body["deleted"] == [{"kind": "note", "id": note, "version": 2}]
 
 
+def test_a_tombstone_names_the_delete_even_on_an_earlier_page() -> None:
+    # The page stops at the rename, but the row is already gone: its tombstone
+    # carries the delete's version, as the row's current state would.
+    note = _note("v1")
+    notes.rename_note(scope="a", note_id=note, title="v2")
+    notes.delete_note(scope="a", note_id=note)
+
+    body = _ok(limit=2)
+
+    assert body["deleted"] == [{"kind": "note", "id": note, "version": 3}]
+
+
 def test_pages_follow_seq_without_losing_a_change() -> None:
     made = {_note(f"n{i}") for i in range(5)}
 
@@ -165,6 +177,22 @@ def test_a_reseed_that_writes_more_changes_moves_the_epoch() -> None:
     assert _ids(body["rows"]) == fresh and stale not in _ids(body["rows"])
 
 
+def test_a_bumped_epoch_resets_a_client_at_the_last_seq() -> None:
+    # D9: who may see what changed, so every client of the scope starts over.
+    from tideline_django.services import bump_epoch
+
+    note = _note("one")
+    first = _ok()
+    bump_epoch(scope="a")
+
+    body = _ok(since=first["seq"], epoch=first["epoch"])
+
+    assert body["reset"] is True
+    assert body["epoch"] != first["epoch"]
+    assert (_ids(body["rows"]), body["seq"]) == ({note}, first["seq"])
+    assert _ok(since=body["seq"], epoch=body["epoch"])["reset"] is False
+
+
 def test_an_empty_scope_still_has_an_epoch() -> None:
     body = _ok()
 
@@ -218,11 +246,10 @@ def test_a_scope_the_user_cannot_read_is_403() -> None:
 
 
 def test_a_reader_reads_both_scopes() -> None:
-    _note("ann's")
+    mine, theirs = _note("ann's"), _note("bob's", scope="b")
 
-    response = _pull("a", auth="Bearer cat")
-
-    assert len(response.json()["rows"]) == 1
+    for scope, note in (("a", mine), ("b", theirs)):
+        assert _ids(_pull(scope, auth="Bearer cat").json()["rows"]) == {note}
 
 
 @pytest.mark.parametrize(
@@ -230,6 +257,7 @@ def test_a_reader_reads_both_scopes() -> None:
     [
         {"since": "x"},
         {"since": -1},
+        {"since": 2**63},
         {"limit": 0},
         {"limit": "many"},
         {"epoch": ""},
