@@ -4,6 +4,7 @@ as a Django project: ``uv run python manage.py migrate``, then
 ``pnpm conformance http://127.0.0.1:4180/tideline``.
 """
 
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -20,7 +21,7 @@ ROOT_URLCONF = "demo.urls"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "demo.sqlite3",
+        "NAME": os.environ.get("TIDELINE_DEMO_DB", BASE_DIR / "demo.sqlite3"),
         # Concurrent pushes queue for the write lock instead of failing: a
         # deferred transaction can't upgrade while another writes, and the
         # in-memory test database locks whole tables without waiting.
@@ -34,6 +35,8 @@ USE_TZ = True
 STATIC_URL = "static/"
 
 TIDELINE = {
+    # Unset: the in-process broker, one server process only (tideline_django.stream).
+    "REDIS_URL": os.environ.get("TIDELINE_REDIS_URL"),
     "USER": "demo.hooks.user",
     "CAN_READ": "demo.hooks.can_read",
     "CAN_WRITE": "demo.hooks.can_write",
