@@ -1,4 +1,9 @@
 packages:
   - "packages/*"
   - "adapters/drizzle"
+  - "adapters/drizzle/demo"
   - "demo"
+
+# drizzle-kit pulls esbuild; its platform binary comes as an optional dependency, no install script needed.
+allowBuilds:
+  esbuild: false
