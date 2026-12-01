@@ -1,7 +1,7 @@
-"""The pull half of the conformance suite (D15) against the Django demo project.
-
-Push is the demo's stand-in until #19 ports the commands app, so only the pull
-checks must pass here; #19 and #20 add theirs to ``CHECKS``.
+"""The conformance suite (D15) against the Django demo project, all but the
+stream: #20 adds the stream route, then "stream poke" and "invalid input" join
+``CHECKS``. Until then "invalid input" must fail only on its last step, the
+stream query, after its pull and push steps pass.
 """
 
 import shutil
@@ -11,11 +11,24 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-CHECKS = ("ordering", "since", "tombstones", "epoch reset", "limit cap")
+CHECKS = (
+    "ordering",
+    "since",
+    "tombstones",
+    "replayed command ids",
+    "version conflicts",
+    "epoch reset",
+    "scope isolation",
+    "write permission",
+    "batch too large",
+    "unknown command",
+    "limit cap",
+)
+NO_STREAM_YET = "✗ invalid input: expected 400 invalid_request, got 404"
 
 
 @pytest.mark.django_db(transaction=True)
-def test_the_pull_checks_pass(live_server: object) -> None:
+def test_every_check_but_the_stream_passes(live_server: object) -> None:
     node = shutil.which("node")
     assert node, "the conformance suite runs on node (pnpm bootstrap)"
     run = subprocess.run(
@@ -29,3 +42,4 @@ def test_the_pull_checks_pass(live_server: object) -> None:
     passed = {line[2:] for line in run.stdout.splitlines() if line.startswith("✓ ")}
     failing = [name for name in CHECKS if name not in passed]
     assert not failing, run.stdout + run.stderr
+    assert NO_STREAM_YET in run.stdout.splitlines(), run.stdout
