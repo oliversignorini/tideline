@@ -175,6 +175,23 @@ def test_a_crashing_handler_is_internal_error_and_the_batch_goes_on(settings: An
     assert not Note.objects.filter(title="crashed").exists()
 
 
+def test_a_non_json_result_is_internal_error_and_rolls_back(settings: Any) -> None:
+    commands = {**settings.TIDELINE["COMMANDS"], "notes.uuid": "tests.test_push.uuid_result"}
+    settings.TIDELINE = {**settings.TIDELINE, "COMMANDS": commands}
+    odd = {"id": str(uuid4()), "name": "notes.uuid", "args": {}}
+
+    r1, r2 = _push(odd, _create("after"))
+
+    assert (r1["status"], r1["code"]) == ("rejected", "internal_error")
+    assert r2["status"] == "accepted"
+    assert not Note.objects.filter(title="uuid").exists()
+
+
+def uuid_result(user: str, scope: str, args: dict[str, Any]) -> dict[str, Any]:
+    note = Note.objects.create(id=uuid4(), scope=scope, title="uuid")
+    return {"id": note.id}
+
+
 def half(user: str, scope: str, args: dict[str, Any]) -> None:
     Note.objects.create(id=uuid4(), scope=scope, title="half")
     raise CommandError("half_done", "Wrote half.", status="conflicted")
