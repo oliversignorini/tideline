@@ -5,7 +5,7 @@
 // may have written what it never got to broadcast.
 import type { Row, RowRef, Scope } from "@tideline/protocol";
 
-import { openCommands, type AnyApplier, type Commands } from "./commands";
+import { openCommands, type AnyApplier, type Collections, type Commands } from "./commands";
 import { openOutbox, sendable, type Outbox, type OutboxEntry } from "./outbox";
 import { openIndexedDbStorage, type Storage } from "./storage";
 import { openLocalStore, type LocalStore } from "./store";
@@ -20,6 +20,8 @@ import {
 } from "./sync";
 
 export interface Client {
+  /** The collection definitions it was opened with (D17). */
+  collections: Collections;
   /** What the app reads. */
   store: LocalStore;
   /** What the app writes through. In a follower, `run` settles once the leader holds the
@@ -53,6 +55,7 @@ type Message =
 export async function openClient({
   name,
   schemaHash,
+  collections,
   appliers,
   url,
   scopes,
@@ -62,6 +65,7 @@ export async function openClient({
 }: {
   name: string;
   schemaHash: string;
+  collections: Collections;
   appliers: Record<string, AnyApplier>;
   url: string;
   scopes: Scope[];
@@ -331,6 +335,7 @@ export async function openClient({
   elect(0);
 
   return {
+    collections,
     store,
     commands,
     sync() {

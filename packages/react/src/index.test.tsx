@@ -3,7 +3,13 @@ import "fake-indexeddb/auto";
 
 import * as workers from "node:worker_threads";
 
-import { collection, openClient, type ApplierTx, type Network } from "@tideline/client";
+import {
+  collection,
+  openClient,
+  type ApplierTx,
+  type Collections,
+  type Network,
+} from "@tideline/client";
 import { createDemoServer } from "@tideline/protocol/demo";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, expect, expectTypeOf, it } from "vitest";
@@ -54,7 +60,7 @@ afterEach(() => {
 
 let dbCount = 0;
 /** The multi-tab client (D13), alone in its database, on the demo server as ann. */
-async function open({ failing = false, defined = collections } = {}) {
+async function open({ failing = false, defined = collections as Collections } = {}) {
   const server = createDemoServer();
   const client = await openClient({
     name: `tideline-react-${++dbCount}`,

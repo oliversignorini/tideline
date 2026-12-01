@@ -25,7 +25,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - The protocol is the contract. A behaviour change lands in `docs/protocol.md` and the conformance suite first, then in the client and every adapter.
 - An adapter never decides who may see or change a row. It calls the host app's own scope and permission hooks.
 - Harvest before writing: the decisions file lists the code in Ollie's other repos to port. Copy it in with its tests; do not import across repos.
-- Domain terms: `GLOSSARY.md`. Decisions: `docs/adr/NNNN-*.md`. See `docs/agents/`.
+- Domain terms: `GLOSSARY.md`. Decisions: D-numbered entries in `docs/architecture/decisions.md` (D1 onwards), not `docs/adr/`; a new one takes the next number. See `docs/agents/`.
 - Never read or commit secrets; only `.env.example` is tracked.
 
 ## Agent skills

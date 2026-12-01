@@ -1,7 +1,8 @@
 // One browser tab of the many-tabs test (tabs.test.ts): a client on the notes demo, as ann.
-import { openClient, type ApplierTx, type CollectionDef } from "../index";
+import { collection, openClient, type ApplierTx } from "../index";
 
-type Collections = { note: CollectionDef<{ title: string }> };
+const collections = { note: collection<{ title: string }>() };
+type Collections = typeof collections;
 const appliers = {
   "notes.create": (tx: ApplierTx<Collections>, args: { id: string; title: string }) =>
     tx.put("note", args.id, { title: args.title }),
@@ -13,6 +14,7 @@ const client = await openClient({
   url: "/api",
   scopes: ["a"],
   headers: { authorization: "Bearer ann" },
+  collections,
   appliers,
 });
 Object.assign(globalThis, { client });
