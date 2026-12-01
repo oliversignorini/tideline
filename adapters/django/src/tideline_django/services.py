@@ -2,6 +2,7 @@
 row inside that service's own transaction, and the push pipeline that runs
 the host's commands (docs/protocol.md, "Push")."""
 
+import json
 import logging
 from collections.abc import Callable
 from typing import Any, Literal
@@ -130,6 +131,8 @@ def _run(user: Any, scope: str, command: dict[str, Any], receipt: CommandReceipt
                 raise CommandError("version_conflict", "Someone changed this first.", "conflicted")
             handler: Handler = import_string(path)
             result = handler(user, scope, command["args"])
+            # Fails here, not at the receipt's save, so it is internal_error.
+            json.dumps(result)
     except CommandError as exc:
         receipt.status, receipt.code, receipt.message = exc.status, exc.code, exc.message
         if exc.code == "version_conflict" and current is not None:
