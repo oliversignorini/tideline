@@ -106,3 +106,15 @@ it("syncs two tabs of one profile, offline edits from both after reconnecting", 
   await note(other.page, "offline in second").waitFor();
   expect(pageErrors).toEqual([]);
 }, 60_000);
+
+it("shows a command that fails to run, rather than dropping it silently", async () => {
+  const { page } = await openWindow();
+  // The disk refuses every write from here on: the run rejects.
+  await page.evaluate(() => {
+    IDBObjectStore.prototype.put = () => {
+      throw new DOMException("The disk is full.", "QuotaExceededError");
+    };
+  });
+  await add(page, "never saved");
+  await page.getByRole("alert").getByText("The disk is full.").waitFor();
+}, 60_000);
