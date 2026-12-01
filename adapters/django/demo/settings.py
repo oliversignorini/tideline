@@ -1,6 +1,7 @@
 """The notes demo the conformance suite needs (docs/protocol.md, "Conformance"),
 as a Django project: ``uv run python manage.py migrate``, then
-``uv run python manage.py runserver 4100`` and ``pnpm conformance http://127.0.0.1:4100/tideline``.
+``uv run python manage.py runserver 127.0.0.1:4180`` and
+``pnpm conformance http://127.0.0.1:4180/tideline``.
 """
 
 from pathlib import Path

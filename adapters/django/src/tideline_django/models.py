@@ -12,6 +12,8 @@ from django.db import models
 class SyncCounter(models.Model):
     scope = models.CharField(max_length=128, primary_key=True)
     last_seq = models.BigIntegerField(default=0)
+    # Part of the epoch: bump_epoch moves it when who may see what changes (D9).
+    epoch_bumps = models.PositiveIntegerField(default=0)
 
     def __str__(self) -> str:
         return f"{self.scope}@{self.last_seq}"

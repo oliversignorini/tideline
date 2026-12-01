@@ -63,7 +63,8 @@ def _reader(request: HttpRequest, scope: str) -> Any:
 
 class PullQuery(Schema):
     scope: str = Field(min_length=1, max_length=128)
-    since: int = Field(default=0, ge=0)
+    # The change log's bigint: past it is malformed, not a reset.
+    since: int = Field(default=0, ge=0, le=2**63 - 1)
     epoch: str | None = Field(default=None, min_length=1, max_length=64)
     # Over the cap is read as the cap, not refused (selectors.changes_since).
     limit: int = Field(default=selectors.DEFAULT_LIMIT, ge=1)

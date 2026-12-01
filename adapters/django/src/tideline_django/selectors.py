@@ -6,9 +6,10 @@ from typing import Any
 from uuid import UUID
 
 from django.conf import settings
+from django.db.models import Max
 from django.utils.module_loading import import_string
 
-from tideline_django.models import Change
+from tideline_django.models import Change, SyncCounter
 
 DEFAULT_LIMIT = 500
 MAX_LIMIT = 2000
@@ -32,13 +33,15 @@ def changes_since(
 
     The client's copy is from before the scope's data was replaced when its
     ``epoch`` is missing or not the current one (a reseed), or its ``since`` is
-    past the scope's last change (a restore). It reads from 0 again, with
-    ``reset`` so it drops its old copy first."""
+    past the scope's last change (a restore), or the host bumped the epoch
+    (``bump_epoch``). It reads from 0 again, with ``reset`` so it drops its old
+    copy first."""
     log = Change.objects.filter(scope=scope)
     # The log's first entry is new whenever the data is replaced. An empty
     # scope still needs an epoch; "0" is no entry's id.
     first = log.order_by("seq").values_list("id", flat=True).first()
-    current_epoch = str(first or 0)
+    bumps = SyncCounter.objects.filter(scope=scope).values_list("epoch_bumps", flat=True).first()
+    current_epoch = f"{first or 0}.{bumps or 0}"
     reset = since > 0 and (epoch != current_epoch or not log.filter(seq__gte=since).exists())
     if reset:
         since = 0
@@ -46,24 +49,31 @@ def changes_since(
     entries = list(
         log.filter(seq__gt=since)
         .order_by("seq")
-        .values_list("seq", "kind", "object_id", "version")[: limit + 1]
+        .values_list("seq", "kind", "object_id")[: limit + 1]
     )
     has_more = len(entries) > limit
     entries = entries[:limit]
-    # The last version each row reached in this page, in first-change order.
-    named: dict[str, dict[UUID, int]] = {}
-    for _, kind, object_id, version in entries:
-        named.setdefault(kind, {})[object_id] = version
+    # The rows this page names, by kind, in first-change order.
+    named: dict[str, dict[UUID, None]] = {}
+    for _, kind, object_id in entries:
+        named.setdefault(kind, {})[object_id] = None
     rows: list[dict[str, Any]] = []
     deleted: list[dict[str, Any]] = []
-    for kind, versions in named.items():
-        live = {UUID(str(r["id"])): r for r in _rows_hook(kind)(scope, list(versions))}
-        for object_id, version in versions.items():
-            row = live.get(object_id)
+    for kind, ids in named.items():
+        live = {UUID(str(r["id"])): r for r in _rows_hook(kind)(scope, list(ids))}
+        # A tombstone takes the delete's version, which may lie past this page.
+        gone = dict(
+            log.filter(kind=kind, object_id__in=ids.keys() - live.keys())
+            .values("object_id")
+            .annotate(last=Max("version"))
+            .values_list("object_id", "last")
+        )
+        for object_id in ids:
             ref = {"kind": kind, "id": str(object_id)}
-            if row is None:
-                deleted.append({**ref, "version": version})
+            if object_id in gone:
+                deleted.append({**ref, "version": gone[object_id]})
             else:
+                row = live[object_id]
                 rows.append({**ref, "version": row["version"], "data": row["data"]})
     return {
         "scope": scope,

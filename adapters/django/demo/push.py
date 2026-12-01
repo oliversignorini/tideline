@@ -1,6 +1,7 @@
 """A stand-in for ``POST {base}/push`` so the conformance suite can write notes.
 
-shortcut: no receipts, replays, version checks or write permission; #19 ports
+shortcut: no receipts, replays, version checks, write permission or body
+validation (a replayed create or a malformed body is a 500); #19 ports
 sireline's commands app into the adapter and this file goes.
 """
 

@@ -11,9 +11,13 @@ _COUNTER = SyncCounter._meta.db_table
 # One statement takes the next number and locks the scope's counter row until
 # the caller commits. Postgres and SQLite (3.35+) both run it.
 _NEXT_SEQ = (
-    f"INSERT INTO {_COUNTER} (scope, last_seq) VALUES (%s, 1) "
+    f"INSERT INTO {_COUNTER} (scope, last_seq, epoch_bumps) VALUES (%s, 1, 0) "
     f"ON CONFLICT (scope) DO UPDATE SET last_seq = {_COUNTER}.last_seq + 1 "
     "RETURNING last_seq"
+)
+_BUMP_EPOCH = (
+    f"INSERT INTO {_COUNTER} (scope, last_seq, epoch_bumps) VALUES (%s, 0, 1) "
+    f"ON CONFLICT (scope) DO UPDATE SET epoch_bumps = {_COUNTER}.epoch_bumps + 1"
 )
 
 
@@ -31,3 +35,10 @@ def record_change(*, scope: str, kind: str, object_id: UUID | str, version: int)
     return Change.objects.create(
         scope=scope, seq=seq, kind=kind, object_id=object_id, version=version
     )
+
+
+def bump_epoch(*, scope: str) -> None:
+    """Start every client of ``scope`` over (D9). Call it when who may see what
+    in the scope changes: v1 has no per-row retroactive removal."""
+    with connection.cursor() as cursor:
+        cursor.execute(_BUMP_EPOCH, [scope])
