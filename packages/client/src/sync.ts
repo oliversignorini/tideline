@@ -459,7 +459,12 @@ export async function openSync({
     if (pushTimer || timer || !outbox.all().some((e) => e.state === "queued")) return;
     pushTimer = setTimeout(() => {
       pushTimer = undefined;
-      kick();
+      // `timer` is cleared for a round, so wait for one in flight: if it fails, its backoff holds.
+      void (running ?? Promise.resolve())
+        .catch(() => {})
+        .then(() => {
+          if (!timer) kick();
+        });
     }, PUSH_DELAY_MS);
   });
   kick();
