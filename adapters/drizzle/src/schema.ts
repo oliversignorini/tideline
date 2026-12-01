@@ -2,6 +2,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   index,
   integer,
   jsonb,
@@ -31,6 +32,8 @@ export const tidelineChanges = pgTable(
     kind: text().notNull(),
     objectId: uuid("object_id").notNull(),
     version: integer().notNull(),
+    /** A tombstone: the change deleted the row. */
+    deleted: boolean().notNull().default(false),
   },
   (t) => [
     primaryKey({ columns: [t.scope, t.seq] }),

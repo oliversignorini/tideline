@@ -32,7 +32,8 @@ async function runNote(tx: Tx, scope: string, { name, args }: Command) {
   } else if (name === "notes.delete") {
     if (!(await tx.delete(notes).where(where).returning()).length) return {};
   } else throw new Rejected("unknown_command");
-  const { seq } = await recordChange(tx, { scope, kind: "note", id });
+  const deleted = name === "notes.delete";
+  const { seq } = await recordChange(tx, { scope, kind: "note", id, deleted });
   return { seq, result: name === "notes.create" ? { id } : undefined };
 }
 

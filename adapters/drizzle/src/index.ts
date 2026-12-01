@@ -1,13 +1,11 @@
 // The Drizzle adapter on Postgres: the change log and the pull route (docs/protocol.md, "Pull"). Push and stream: #22.
-import { and, eq, gt, inArray, max, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, max, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT, PgTransaction } from "drizzle-orm/pg-core";
 
 import type { ErrorCode, PullQuery, PullResponse, Scope } from "@tideline/protocol";
 import { parsePullQuery } from "@tideline/protocol/server";
 
 import { tidelineChanges as changes, tidelineCounters as counters } from "./schema.ts";
-
-export * from "./schema.ts";
 
 // Any Drizzle Postgres driver: node-postgres, Neon, PGlite.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -19,14 +17,15 @@ type Awaitable<T> = T | Promise<T>;
 
 /**
  * Numbers one change to a row: the scope's next `seq` and the row's next version. Call it in the
- * transaction that writes the row, deletes included, once per row per command. It locks the scope's
+ * transaction that writes the row, once per row per command; a delete passes `deleted: true` and is
+ * the row's tombstone. It locks the scope's
  * counter row until that transaction commits, so `seq` rises in commit order.
  */
 export async function recordChange(
   tx: Tx,
-  change: { scope: Scope; kind: string; id: string },
+  change: { scope: Scope; kind: string; id: string; deleted?: boolean },
 ): Promise<{ seq: number; version: number }> {
-  const { scope, kind, id } = change;
+  const { scope, kind, id, deleted = false } = change;
   const [{ seq }] = (await tx
     .insert(counters)
     .values({ scope, lastSeq: 1 })
@@ -39,7 +38,7 @@ export async function recordChange(
     { last: number | null },
   ];
   const version = (last ?? 0) + 1;
-  await tx.insert(changes).values({ scope, seq, kind, objectId: id, version });
+  await tx.insert(changes).values({ scope, seq, kind, objectId: id, version, deleted });
   return { seq, version };
 }
 
@@ -53,11 +52,11 @@ export async function bumpEpoch(tx: Tx, scope: Scope): Promise<void> {
 
 export interface TidelineOptions<User> {
   db: Db;
-  /** The host app's sign-in: the caller, or null for 401. */
-  authenticate(req: Request): Awaitable<User | null>;
+  /** The host app's sign-in: the caller, or null (or undefined) for 401. */
+  authenticate(req: Request): Awaitable<User | null | undefined>;
   /** The host app's scope hook: may this caller read (and so sync) this scope? */
   canRead(user: User, scope: Scope): Awaitable<boolean>;
-  /** The host app's rows of one kind in a scope, by id, as the client sees them. A missing id is a tombstone. */
+  /** The host app's rows of one kind in a scope, by id, as the client sees them. Deletes come from the log, so a missing live id is left out, never tombstoned. */
   rows(
     tx: Tx,
     scope: Scope,
@@ -66,6 +65,7 @@ export interface TidelineOptions<User> {
   ): Promise<{ id: string; data: Record<string, unknown> }[]>;
 }
 
+const EMPTY_EPOCH = "empty";
 const fail = (status: number, code: ErrorCode, message: string) =>
   Response.json({ error: { code, message } }, { status });
 
@@ -75,13 +75,12 @@ export function createTideline<User>(options: TidelineOptions<User>) {
 
   async function pull(q: PullQuery): Promise<PullResponse> {
     const { scope, limit = 500 } = q;
-    // An empty scope still needs an epoch to hand out.
-    await db.insert(counters).values({ scope }).onConflictDoNothing();
     // One snapshot: the log, the versions and the rows all as of the same moment.
     return db.transaction(
       async (tx) => {
         const [counter] = await tx.select().from(counters).where(eq(counters.scope, scope));
-        const { lastSeq, epoch } = counter!;
+        // A scope nothing has written to yet: no counter row, and nothing to start over from.
+        const { lastSeq, epoch } = counter ?? { lastSeq: 0, epoch: EMPTY_EPOCH };
         const asked = q.since ?? 0;
         const reset = asked > 0 && (q.epoch !== epoch || asked > lastSeq);
         const since = reset ? 0 : asked;
@@ -95,11 +94,15 @@ export function createTideline<User>(options: TidelineOptions<User>) {
 
         const byKind = new Map<string, Set<string>>();
         for (const e of page) byKind.set(e.kind, (byKind.get(e.kind) ?? new Set()).add(e.id));
-        const versions = new Map<string, number>();
+        const latest = new Map<string, { version: number; deleted: boolean }>();
         const live = new Map<string, Record<string, unknown>>();
         for (const [kind, ids] of byKind) {
-          const latest = await tx
-            .select({ id: changes.objectId, version: max(changes.version) })
+          const entries = await tx
+            .selectDistinctOn([changes.objectId], {
+              id: changes.objectId,
+              version: changes.version,
+              deleted: changes.deleted,
+            })
             .from(changes)
             .where(
               and(
@@ -108,8 +111,8 @@ export function createTideline<User>(options: TidelineOptions<User>) {
                 inArray(changes.objectId, [...ids]),
               ),
             )
-            .groupBy(changes.objectId);
-          for (const r of latest) versions.set(`${kind}:${r.id}`, r.version!);
+            .orderBy(changes.objectId, desc(changes.seq));
+          for (const { id, ...e } of entries) latest.set(`${kind}:${id}`, e);
           for (const r of await options.rows(tx, scope, kind, [...ids]))
             live.set(`${kind}:${r.id}`, r.data);
         }
@@ -118,10 +121,10 @@ export function createTideline<User>(options: TidelineOptions<User>) {
         const deleted: PullResponse["deleted"] = [];
         for (const k of new Set(page.map((e) => `${e.kind}:${e.id}`))) {
           const [kind, id] = k.split(/:(.*)/) as [string, string];
-          const version = versions.get(k)!;
+          const { version, deleted: gone } = latest.get(k)!;
           const data = live.get(k);
-          if (data) rows.push({ kind, id, version, data });
-          else deleted.push({ kind, id, version });
+          if (gone) deleted.push({ kind, id, version });
+          else if (data) rows.push({ kind, id, version, data });
         }
         return { scope, seq, epoch, has_more: seq < lastSeq, reset, rows, deleted };
       },
@@ -134,7 +137,7 @@ export function createTideline<User>(options: TidelineOptions<User>) {
       const url = new URL(req.url);
       if (!url.pathname.endsWith("/pull")) return new Response(null, { status: 404 });
       const user = await options.authenticate(req);
-      if (user === null) return fail(401, "unauthenticated", "Sign in first.");
+      if (user == null) return fail(401, "unauthenticated", "Sign in first.");
       const query = parsePullQuery(url.searchParams);
       if (!query) return fail(400, "invalid_request", "Malformed pull query.");
       if (!(await options.canRead(user, query.scope)))
