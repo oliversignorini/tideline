@@ -99,7 +99,8 @@ it("syncs two tabs of one profile, offline edits from both after reconnecting", 
   }
 
   await context.setOffline(false);
-  for (const page of [first, second]) await page.getByRole("status").getByText("0 waiting").waitFor();
+  for (const page of [first, second])
+    await page.getByRole("status").getByText("0 waiting").waitFor();
   const other = await openWindow();
   await note(other.page, "offline in first").waitFor();
   await note(other.page, "offline in second").waitFor();

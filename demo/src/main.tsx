@@ -21,8 +21,7 @@ function Notes() {
   const [title, setTitle] = useState("");
 
   // The client pushes by itself; a rejected run only means the command isn't on disk yet.
-  const send = (queued: Promise<unknown>) =>
-    queued.catch((error: unknown) => console.error(error));
+  const send = (queued: Promise<unknown>) => queued.catch((error: unknown) => console.error(error));
 
   const add = (event: FormEvent) => {
     event.preventDefault();
