@@ -22,3 +22,6 @@ coverage/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Django demo project
+adapters/django/demo/demo.sqlite3
