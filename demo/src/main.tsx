@@ -1,7 +1,7 @@
 // The notes demo: `?user=ann&scope=a` (the defaults) picks the reference server's demo user.
 // `?device=<any>` gives a window its own local copy, so two windows of one browser profile sync
 // through the server as two devices would, not as two tabs of one device.
-import { openClient, type Client } from "@tideline/client";
+import { openClient } from "@tideline/client";
 import { useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -12,7 +12,7 @@ const user = params.get("user") ?? "ann";
 const scope = params.get("scope") ?? "a";
 const device = params.get("device") ?? "";
 
-function Notes({ client }: { client: Client }) {
+function Notes() {
   const notes = useCollection("note");
   const status = useSyncStatus();
   const create = useCommand("notes.create");
@@ -20,10 +20,9 @@ function Notes({ client }: { client: Client }) {
   const remove = useCommand("notes.delete");
   const [title, setTitle] = useState("");
 
-  // shortcut: a run doesn't push by itself, so each edit asks for a sync; drop this once the
-  // client pushes when its outbox grows.
+  // The client pushes by itself; a rejected run only means the command isn't on disk yet.
   const send = (queued: Promise<unknown>) =>
-    queued.then(() => client.sync()).catch((error: unknown) => console.error(error));
+    queued.catch((error: unknown) => console.error(error));
 
   const add = (event: FormEvent) => {
     event.preventDefault();
@@ -90,6 +89,6 @@ const client = await openClient({
 });
 createRoot(document.getElementById("root")!).render(
   <Provider client={client}>
-    <Notes client={client} />
+    <Notes />
   </Provider>,
 );

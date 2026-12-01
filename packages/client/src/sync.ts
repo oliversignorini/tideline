@@ -1,7 +1,7 @@
 // The sync loop (docs/protocol.md, "The outbox" and "Errors"): per scope, push the queued
 // and sent commands, then pull until caught up, then rebuild the view. Runs on open, when the
-// network comes back, on `sync()`, on a stream event past its place, and again with backoff
-// after a failure.
+// network comes back, when a command is queued (D1), on `sync()`, on a stream event past its
+// place, and again with backoff after a failure.
 import {
   MAX_PUSH_BYTES,
   MAX_PUSH_COMMANDS,
@@ -87,6 +87,9 @@ const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)
 
 /** How often each scope is pulled while the stream is down (docs/protocol.md, "Stream"). */
 const POLL_MS = 30_000;
+
+/** A queued command waits this long for others to join its push. */
+const PUSH_DELAY_MS = 50;
 
 /** A stream silent this long is dead: the server pings at least every 30 seconds. */
 const IDLE_MS = 45_000;
@@ -444,7 +447,16 @@ export async function openSync({
     kick();
     if (live) void listen();
   });
-  const unsubscribeOutbox = outbox.subscribe(report);
+  // A write syncs in the background (D1): a queued command schedules one push for its burst.
+  let pushTimer: ReturnType<typeof setTimeout> | undefined;
+  const unsubscribeOutbox = outbox.subscribe(() => {
+    report();
+    if (pushTimer || !outbox.all().some((e) => e.state === "queued")) return;
+    pushTimer = setTimeout(() => {
+      pushTimer = undefined;
+      kick();
+    }, PUSH_DELAY_MS);
+  });
   kick();
   if (live) void listen();
 
@@ -458,6 +470,7 @@ export async function openSync({
     close() {
       closed = true;
       clearTimeout(timer);
+      clearTimeout(pushTimer);
       stopListening();
       unsubscribe();
       unsubscribeOutbox();
