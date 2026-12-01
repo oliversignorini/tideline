@@ -54,7 +54,7 @@ afterEach(() => {
 
 let dbCount = 0;
 /** The multi-tab client (D13), alone in its database, on the demo server as ann. */
-async function open({ failing = false } = {}) {
+async function open({ failing = false, defined = collections } = {}) {
   const server = createDemoServer();
   const client = await openClient({
     name: `tideline-react-${++dbCount}`,
@@ -62,6 +62,7 @@ async function open({ failing = false } = {}) {
     url: "http://tideline.test",
     scopes: ["a"],
     headers: { authorization: "Bearer ann" },
+    collections: defined,
     appliers,
     fetch: async (input, init) => {
       if (!online) throw new TypeError("Failed to fetch");
@@ -139,6 +140,11 @@ it("shows why the last sync failed, once the syncing tab starts", async () => {
   await screen.findByText("online, 0 pending, failed");
 });
 
+it("refuses a client opened without a collection the hooks are typed by", async () => {
+  const client = await open({ defined: {} });
+  expect(() => render(<Provider client={client} />)).toThrow(/collection "note"/);
+});
+
 it("refuses a hook outside the Provider", () => {
   expect(() => renderHook(() => useCollection("note"))).toThrow(/inside <Provider>/);
 });
@@ -160,7 +166,7 @@ export function typedHooks() {
 
 /** openClient takes the typed appliers, and only appliers. */
 export function typedOpenClient() {
-  const options = { name: "t", schemaHash: "h", url: "/", scopes: ["a"] };
+  const options = { name: "t", schemaHash: "h", url: "/", scopes: ["a"], collections };
   void openClient({ ...options, appliers });
   // @ts-expect-error not an applier
   void openClient({ ...options, appliers: { bogus: (a: string, b: number) => a + b } });
