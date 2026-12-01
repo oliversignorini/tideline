@@ -12,6 +12,7 @@ from django.conf import settings
 from django.db import IntegrityError, InterfaceError, OperationalError, connection, transaction
 from django.utils.module_loading import import_string
 
+from tideline_django import stream
 from tideline_django.models import Change, CommandReceipt, SyncCounter
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,7 @@ def record_change(*, scope: str, kind: str, object_id: UUID | str, version: int)
     with connection.cursor() as cursor:
         cursor.execute(_NEXT_SEQ, [scope])
         (seq,) = cursor.fetchone()
+    stream.notify(scope)
     return Change.objects.create(
         scope=scope, seq=seq, kind=kind, object_id=object_id, version=version
     )
@@ -60,6 +62,7 @@ def bump_epoch(*, scope: str) -> None:
     until new writes pass it; the rest keep a diverged copy."""
     with connection.cursor() as cursor:
         cursor.execute(_BUMP_EPOCH, [scope])
+    stream.notify(scope)
 
 
 # --- Push ------------------------------------------------------------------

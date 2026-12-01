@@ -1,6 +1,6 @@
 """The notes demo the conformance suite needs (docs/protocol.md, "Conformance"),
 as a Django project: ``uv run python manage.py migrate``, then
-``uv run python manage.py runserver 127.0.0.1:4180`` and
+``uv run uvicorn demo.asgi:application --port 4180`` (the stream needs ASGI) and
 ``pnpm conformance http://127.0.0.1:4180/tideline``.
 """
 
