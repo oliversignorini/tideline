@@ -1,0 +1,79 @@
+// The demo in two browsers on the reference server: each sees the other's edits live, and edits
+// made offline arrive once the browser reconnects.
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+
+import { createDemoServer } from "@tideline/protocol/demo";
+import { chromium, type Browser, type Page } from "playwright-core";
+import { createServer, type ViteDevServer } from "vite";
+import { afterAll, beforeAll, expect, it } from "vitest";
+
+let reference: { url: string; close(): Promise<void> };
+let vite: ViteDevServer;
+let browser: Browser;
+let origin: string;
+const pageErrors: Error[] = [];
+
+beforeAll(async () => {
+  reference = await createDemoServer().listen(0);
+  process.env.TIDELINE_URL = reference.url;
+  vite = await createServer({
+    configFile: fileURLToPath(new URL("../vite.config.ts", import.meta.url)),
+    logLevel: "silent",
+    server: { port: 0, host: "127.0.0.1" },
+  });
+  await vite.listen();
+  origin = `http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
+  // Playwright's own Chromium, downloaded by `pnpm bootstrap`.
+  browser = await chromium.launch();
+}, 60_000);
+
+afterAll(async () => {
+  await browser?.close();
+  await vite?.close();
+  await reference?.close();
+});
+
+/** A separate browser profile: its own IndexedDB, so its own syncing tab. */
+async function window() {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.on("pageerror", (error) => pageErrors.push(error));
+  await page.goto(origin);
+  await page.getByRole("status").getByText("online").waitFor();
+  return { context, page };
+}
+
+async function add(page: Page, title: string) {
+  await page.getByLabel("New note").fill(title);
+  await page.getByRole("button", { name: "Add" }).click();
+}
+
+const note = (page: Page, title: string) => page.getByRole("textbox", { name: `Note: ${title}` });
+
+it("shows each window's edits in the other, offline edits after reconnecting", async () => {
+  const one = await window();
+  const two = await window();
+
+  await add(one.page, "from one");
+  await note(two.page, "from one").waitFor();
+  await add(two.page, "from two");
+  await note(one.page, "from two").waitFor();
+
+  await one.context.setOffline(true);
+  await one.page.getByRole("status").getByText("offline").waitFor();
+  await add(one.page, "made offline");
+  const renamed = note(one.page, "from two");
+  await renamed.fill("renamed offline");
+  await renamed.press("Enter");
+  // Shown at once where it was made, waiting to be sent.
+  await note(one.page, "made offline").waitFor();
+  await one.page.getByRole("status").getByText("2 waiting").waitFor();
+  expect(await note(two.page, "made offline").count()).toBe(0);
+
+  await one.context.setOffline(false);
+  await note(two.page, "made offline").waitFor();
+  await note(two.page, "renamed offline").waitFor();
+  await one.page.getByRole("status").getByText("0 waiting").waitFor();
+  expect(pageErrors).toEqual([]);
+}, 60_000);

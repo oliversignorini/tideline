@@ -3,9 +3,22 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts",
   "scripts": {
+    "dev": "vite",
     "typecheck": "tsc",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "@tideline/client": "workspace:*",
+    "@tideline/react": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tideline/protocol": "workspace:*",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "playwright-core": "^1.65.1",
+    "vite": "^8.4.0"
   }
 }
