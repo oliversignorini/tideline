@@ -226,6 +226,28 @@ describe("sync loop", () => {
     expect(byId(c.notes.all())).toEqual(await serverRows(c.server));
   });
 
+  it("waits for a pending failure backoff before pushing a new command", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0); // first retry at exactly 1s
+    const net = fakeNetwork();
+    net.set(false);
+    const c = await open({ net, live: false });
+    c.failWith(Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 }));
+    net.set(true, { quiet: true });
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "internal_error" });
+    const before = c.requests.length;
+
+    await c.commands.run("a", "notes.create", { id: "n1", title: "n1" });
+    await vi.advanceTimersByTimeAsync(900);
+    // A round runs on IndexedDB's own (real) timers: give one the time it would take to send.
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(c.requests.length).toBe(before); // still backing off: no push
+
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.waitFor(() => expect(c.outbox.all()).toEqual([]));
+    expect(c.requests.slice(before)).toContain("POST /push (1)");
+  });
+
   it("keeps its place across a reload and pulls only what changed since", async () => {
     const server = createDemoServer();
     const name = freshName();
