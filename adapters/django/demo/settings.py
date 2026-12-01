@@ -17,7 +17,17 @@ INSTALLED_APPS = ["tideline_django", "demo"]
 MIDDLEWARE: list[str] = []
 ROOT_URLCONF = "demo.urls"
 
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "demo.sqlite3"}}
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": BASE_DIR / "demo.sqlite3",
+        # Concurrent pushes queue for the write lock instead of failing: a
+        # deferred transaction can't upgrade while another writes, and the
+        # in-memory test database locks whole tables without waiting.
+        "OPTIONS": {"transaction_mode": "IMMEDIATE", "timeout": 20},
+        "TEST": {"NAME": BASE_DIR / "test.sqlite3"},
+    }
+}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
 # The live test server serves this prefix; it needs one even with no static files.
@@ -26,5 +36,11 @@ STATIC_URL = "static/"
 TIDELINE = {
     "USER": "demo.hooks.user",
     "CAN_READ": "demo.hooks.can_read",
+    "CAN_WRITE": "demo.hooks.can_write",
     "ROWS": {"note": "demo.hooks.note_rows"},
+    "COMMANDS": {
+        "notes.create": "demo.hooks.create_note",
+        "notes.rename": "demo.hooks.rename_note",
+        "notes.delete": "demo.hooks.delete_note",
+    },
 }

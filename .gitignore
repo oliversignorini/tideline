@@ -28,4 +28,4 @@ Thumbs.db
 next-env.d.ts
 
 # Django demo project
-adapters/django/demo/demo.sqlite3
+adapters/django/demo/*.sqlite3*
