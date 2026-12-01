@@ -1,7 +1,6 @@
 """The conformance suite (D15) against the Django demo project, all but the
-stream: #20 adds the stream route, then "stream poke" and "invalid input" join
-``CHECKS``. Until then "invalid input" must fail only on its last step, the
-stream query, after its pull and push steps pass.
+stream: the route only checks the query and access until #20 opens the stream
+and "stream poke" joins ``CHECKS``.
 """
 
 import shutil
@@ -21,10 +20,11 @@ CHECKS = (
     "scope isolation",
     "write permission",
     "batch too large",
+    "invalid input",
     "unknown command",
     "limit cap",
 )
-NO_STREAM_YET = "✗ invalid input: expected 400 invalid_request, got 404"
+NO_STREAM_YET = "✗ stream poke: stream answered 503"
 
 
 @pytest.mark.django_db(transaction=True)

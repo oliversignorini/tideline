@@ -5,19 +5,24 @@ The host decides who may see what, through ``settings.TIDELINE``:
 
 - ``USER``: ``(request) -> user | None``. Defaults to Django's signed-in user.
 - ``CAN_READ``: ``(user, scope) -> bool``.
+- ``CAN_WRITE``: ``(user, scope) -> bool``, asked once per push.
 - ``ROWS``: ``{kind: (scope, ids) -> rows}``, the live rows of each kind (selectors).
+- ``COMMANDS``: ``{name: (user, scope, args) -> result | None}``, the command
+  registry the host fills (services.Handler).
 """
 
-from typing import Any
+import json
+from typing import Annotated, Any
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.utils.module_loading import import_string
 from ninja import NinjaAPI, Query, Schema
 from ninja.errors import ValidationError
-from pydantic import Field
+from pydantic import ConfigDict, Field, StringConstraints
+from pydantic import ValidationError as PydanticError
 
-from tideline_django import selectors
+from tideline_django import selectors, services
 
 api = NinjaAPI(urls_namespace="tideline", docs_url=None)
 
@@ -50,14 +55,17 @@ def _signed_in(request: HttpRequest) -> Any:
     return user if user is not None and user.is_authenticated else None
 
 
-def _reader(request: HttpRequest, scope: str) -> Any:
-    """The caller, once the host says they may read ``scope``."""
+def _may_read(user: Any, scope: str) -> None:
+    if not import_string(settings.TIDELINE["CAN_READ"])(user, scope):
+        raise ProtocolError(403, "scope_forbidden", "You can't read this scope.")
+
+
+def _user(request: HttpRequest) -> Any:
+    """The caller, as the host's ``USER`` hook names them."""
     hooks = settings.TIDELINE
     user = import_string(hooks["USER"])(request) if "USER" in hooks else _signed_in(request)
     if user is None:
         raise ProtocolError(401, "unauthenticated", "Sign in first.")
-    if not import_string(hooks["CAN_READ"])(user, scope):
-        raise ProtocolError(403, "scope_forbidden", "You can't read this scope.")
     return user
 
 
@@ -75,5 +83,81 @@ def pull(request: HttpRequest, query: Query[PullQuery]) -> dict[str, Any]:
     # Ninja drops parameters it doesn't know; the protocol's schema refuses them.
     if not set(request.GET) <= PullQuery.model_fields.keys():
         raise _malformed()
-    _reader(request, query.scope)
+    _may_read(_user(request), query.scope)
     return selectors.changes_since(query.scope, query.since, query.limit, query.epoch)
+
+
+# docs/protocol.md, "Push", and protocol.schema.json.
+MAX_PUSH_COMMANDS = 200
+MAX_PUSH_BYTES = 1024 * 1024
+_UUID = Annotated[
+    str,
+    StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+]
+
+
+class _Strict(Schema):
+    model_config = ConfigDict(extra="forbid")
+
+
+class RowRefIn(_Strict):
+    kind: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    id: _UUID
+    version: int = Field(ge=1)
+
+
+class CommandIn(_Strict):
+    id: _UUID
+    name: str = Field(max_length=64, pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
+    args: dict[str, Any]
+    base_versions: list[RowRefIn] = Field(default_factory=list)
+
+
+class PushIn(_Strict):
+    scope: str = Field(min_length=1, max_length=128)
+    commands: list[CommandIn] = Field(min_length=1, max_length=MAX_PUSH_COMMANDS)
+
+
+def _too_large(what: str) -> ProtocolError:
+    return ProtocolError(413, "batch_too_large", f"At most {what} per push.")
+
+
+@api.post("/push")
+def push(request: HttpRequest) -> dict[str, Any]:
+    # The body is read here, not by Ninja, so its size is checked first.
+    user = _user(request)
+    if int(request.META.get("CONTENT_LENGTH") or 0) > MAX_PUSH_BYTES:
+        raise _too_large(f"{MAX_PUSH_BYTES} bytes")
+    try:
+        body = json.loads(request.body)
+    except ValueError:
+        raise ProtocolError(400, "invalid_request", "Malformed push body.") from None
+    commands = body.get("commands") if isinstance(body, dict) else None
+    if isinstance(commands, list) and len(commands) > MAX_PUSH_COMMANDS:
+        raise _too_large(f"{MAX_PUSH_COMMANDS} commands")
+    try:
+        payload = PushIn.model_validate(body)
+    except PydanticError:
+        raise ProtocolError(400, "invalid_request", "Malformed push body.") from None
+    _may_read(user, payload.scope)
+    writable = import_string(settings.TIDELINE["CAN_WRITE"])(user, payload.scope)
+    results = services.apply_commands(
+        user=user,
+        scope=payload.scope,
+        commands=[c.model_dump() for c in payload.commands],
+        writable=writable,
+    )
+    return {"results": results}
+
+
+@api.get("/stream")
+def stream(request: HttpRequest) -> None:
+    # shortcut: checks the query and access but never opens a stream, so the
+    # client counts it as down and polls (docs/protocol.md, "Stream"); #20 adds the SSE body.
+    user = _user(request)
+    scopes = request.GET.getlist("scope")
+    if not scopes or set(request.GET) != {"scope"} or not all(len(s) <= 128 for s in scopes):
+        raise ProtocolError(400, "invalid_request", "Malformed stream query.")
+    for scope in scopes:
+        _may_read(user, scope)
+    raise ProtocolError(503, "stream_unavailable", "No live stream yet: poll.")

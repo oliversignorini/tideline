@@ -36,3 +36,22 @@ class Change(models.Model):
 
     def __str__(self) -> str:
         return f"{self.scope} {self.seq} {self.kind} {self.object_id}@{self.version}"
+
+
+class CommandReceipt(models.Model):
+    """The answer to one pushed command (D6, D11), ported from sireline's commands
+    app. Keyed by the client's command id, so a replay finds it and gets the
+    same answer instead of running twice. Stored in the command's own
+    transaction: it is part of the scope's data, and a restore takes it back too."""
+
+    id = models.UUIDField(primary_key=True)
+    scope = models.CharField(max_length=128)
+    name = models.CharField(max_length=64)
+    status = models.CharField(max_length=16)
+    code = models.CharField(max_length=64, blank=True, default="")
+    message = models.TextField(blank=True, default="")
+    result = models.JSONField(null=True, blank=True)
+    seq = models.BigIntegerField(null=True, blank=True)
+
+    def __str__(self) -> str:
+        return f"{self.name} {self.status}"

@@ -21,9 +21,7 @@ pytestmark = pytest.mark.django_db
 def _send(body: Any, auth: str | None = "Bearer ann") -> Any:
     headers = {"authorization": auth} if auth else {}
     data = body if isinstance(body, str) else json.dumps(body)
-    return Client().post(
-        "/tideline/push", data, content_type="application/json", headers=headers
-    )
+    return Client().post("/tideline/push", data, content_type="application/json", headers=headers)
 
 
 def _push(*commands: dict[str, Any], scope: str = "a", auth: str = "Bearer ann") -> list[Any]:
