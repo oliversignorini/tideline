@@ -30,7 +30,6 @@ export function createTideline<
   C extends Collections,
   Appliers extends Record<string, AnyApplier>,
 >(definitions: { collections: C; appliers: Appliers }) {
-  void definitions; // only their types are used
   const Context = createContext<Client | null>(null);
 
   function useClient() {
@@ -39,7 +38,11 @@ export function createTideline<
     return client;
   }
 
+  /** Holds `client`, which must be opened with every collection these hooks are typed by. */
   function Provider({ client, children }: { client: Client; children?: ReactNode }) {
+    for (const kind of Object.keys(definitions.collections))
+      if (!Object.hasOwn(client.collections, kind))
+        throw new Error(`The client was opened without the collection "${kind}".`);
     return createElement(Context.Provider, { value: client }, children);
   }
 
