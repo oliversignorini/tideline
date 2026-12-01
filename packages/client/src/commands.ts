@@ -38,8 +38,8 @@ export type Applier<
   C extends Collections = Record<string, CollectionDef>,
 > = (tx: ApplierTx<C>, args: Args) => unknown;
 
-/** Any applier, however its `tx` and `args` are typed: what `openCommands` takes. */
-export type AnyApplier = (tx: never, args: never) => unknown;
+/** Any applier, whatever collections and args it is typed with: what `openCommands` takes. */
+export type AnyApplier = Applier<never, never>;
 
 export interface Commands {
   /** Shows the result at once and queues the command; the promise gives its id once it is

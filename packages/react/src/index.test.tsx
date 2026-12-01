@@ -158,6 +158,14 @@ export function typedHooks() {
   useCommand("notes.archive");
 }
 
+/** openClient takes the typed appliers, and only appliers. */
+export function typedOpenClient() {
+  const options = { name: "t", schemaHash: "h", url: "/", scopes: ["a"] };
+  void openClient({ ...options, appliers });
+  // @ts-expect-error not an applier
+  void openClient({ ...options, appliers: { bogus: (a: string, b: number) => a + b } });
+}
+
 /** Appliers write what the collection definitions say. */
 export function typedAppliers(tx: ApplierTx<typeof collections>) {
   expectTypeOf(tx.get("note", "n1")!.data).toEqualTypeOf<Note>();

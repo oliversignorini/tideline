@@ -174,11 +174,11 @@ export async function openClient({
   // The status every tab shows: its own network and outbox copy, the leader's last error.
   // shortcut: a tab that opens after the leader's last failure hears of it only on the next
   // change; have the leader answer new tabs if a stale "no error" matters.
-  let error: unknown;
+  let lastError: unknown;
   const status = (): SyncStatus => ({
     online: network.online(),
     pending: sendable(queue.all()).length,
-    error,
+    error: lastError,
   });
   let current = status();
   const statusListeners = new Set<() => void>();
@@ -194,13 +194,13 @@ export async function openClient({
     for (const listener of statusListeners) {
       try {
         listener();
-      } catch (e) {
-        console.error(e);
+      } catch (error) {
+        console.error(error);
       }
     }
   };
   const setError = (next: unknown) => {
-    error = next;
+    lastError = next;
     report();
   };
   listeners.add(report);
@@ -287,9 +287,10 @@ export async function openClient({
     });
     try {
       const sync = await loop;
+      if (closed) return;
       const follow = () => {
         const { error: next } = sync.status();
-        if (next === error) return;
+        if (next === lastError) return;
         setError(next);
         // Plain fields: an error object may not survive the channel.
         post({
