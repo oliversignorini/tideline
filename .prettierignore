@@ -1,6 +1,7 @@
 dist/
 node_modules/
 coverage/
+.next/
 pnpm-lock.yaml
 
 # Python package: ruff format owns it
