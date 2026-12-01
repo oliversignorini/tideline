@@ -126,7 +126,10 @@ def _too_large(what: str) -> ProtocolError:
 def push(request: HttpRequest) -> dict[str, Any]:
     # The body is read here, not by Ninja, so its size is checked first.
     user = _user(request)
-    if int(request.META.get("CONTENT_LENGTH") or 0) > MAX_PUSH_BYTES:
+    # The header stops a large body unread; the length catches one sent without it.
+    if int(request.META.get("CONTENT_LENGTH") or 0) > MAX_PUSH_BYTES or (
+        len(request.body) > MAX_PUSH_BYTES
+    ):
         raise _too_large(f"{MAX_PUSH_BYTES} bytes")
     try:
         body = json.loads(request.body)
