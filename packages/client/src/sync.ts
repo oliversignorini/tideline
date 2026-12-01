@@ -25,7 +25,7 @@ export interface Network {
 }
 
 /** The browser's: `navigator.onLine` and the window's `online` and `offline` events. */
-const browserNetwork: Network = {
+export const browserNetwork: Network = {
   online: () => globalThis.navigator?.onLine ?? true,
   subscribe(onChange) {
     for (const type of ["online", "offline"]) globalThis.addEventListener?.(type, onChange);
@@ -46,10 +46,22 @@ export class SyncError extends Error {
   }
 }
 
+export interface SyncStatus {
+  online: boolean;
+  /** Commands the server has not answered yet: queued or sent. */
+  pending: number;
+  /** Why the last round failed; undefined once one succeeds. */
+  error: unknown;
+}
+
 export interface Sync {
   /** Pushes, then pulls every scope until caught up. Offline it does nothing. Rejects with a
    * SyncError if a round fails; a retry is already scheduled unless it was a 401 or every failing scope got a 400. */
   sync(): Promise<void>;
+  /** The same object until it changes, so it can back `useSyncExternalStore`. */
+  status(): SyncStatus;
+  /** Called when the status changes. Returns the unsubscribe. */
+  subscribe(listener: () => void): () => void;
   /** Stops listening and retrying. */
   close(): void;
 }
@@ -306,12 +318,43 @@ export async function openSync({
   let signedOut: SyncError | undefined;
   let closed = false;
 
+  let lastError: unknown;
+  const status = () => ({
+    online: network.online(),
+    pending: sendable(outbox.all()).length,
+    error: lastError,
+  });
+  let current: SyncStatus = status();
+  const listeners = new Set<() => void>();
+  const report = () => {
+    const next = status();
+    if (
+      next.online === current.online &&
+      next.pending === current.pending &&
+      next.error === current.error
+    )
+      return;
+    current = next;
+    for (const listener of listeners) {
+      // One broken subscriber must not hide the change from the rest or lose a save.
+      try {
+        listener();
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  };
+
   async function start() {
     clearTimeout(timer);
     try {
       await round();
       attempt = 0;
+      lastError = undefined;
+      report();
     } catch (error) {
+      lastError = error;
+      report();
       const code = error instanceof SyncError ? error.code : undefined;
       if (code === "unauthenticated") {
         signedOut = error as SyncError;
@@ -396,20 +439,28 @@ export async function openSync({
 
   const kick = () => void sync().catch(() => {});
   const unsubscribe = network.subscribe(() => {
+    report();
     if (!network.online()) return;
     kick();
     if (live) void listen();
   });
+  const unsubscribeOutbox = outbox.subscribe(report);
   kick();
   if (live) void listen();
 
   return {
     sync,
+    status: () => current,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     close() {
       closed = true;
       clearTimeout(timer);
       stopListening();
       unsubscribe();
+      unsubscribeOutbox();
     },
   };
 }

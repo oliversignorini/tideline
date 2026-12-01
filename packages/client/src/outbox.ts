@@ -101,6 +101,8 @@ export interface Outbox {
   /** Applies a transition at once; the promise settles when it is on disk. If the
    * write rejects, memory stays ahead of disk until the next update succeeds. */
   update(transition: (queue: readonly OutboxEntry[]) => OutboxEntry[]): Promise<void>;
+  /** Called after every update, before it is on disk. Returns the unsubscribe. */
+  subscribe(listener: () => void): () => void;
 }
 
 // shortcut: the whole queue is one value, rewritten on every update, so order and
@@ -112,11 +114,25 @@ const KEY = "queue";
 
 export async function openOutbox(storage: Storage): Promise<Outbox> {
   let queue: readonly OutboxEntry[] = (await storage.get<OutboxEntry[]>("outbox", KEY)) ?? [];
+  const listeners = new Set<() => void>();
   return {
     all: () => queue,
     update(transition) {
       queue = transition(queue);
-      return storage.write([{ type: "put", store: "outbox", key: KEY, value: queue }]);
+      const saved = storage.write([{ type: "put", store: "outbox", key: KEY, value: queue }]);
+      for (const listener of listeners) {
+        // One broken subscriber must not hide the change from the rest or lose a save.
+        try {
+          listener();
+        } catch (error) {
+          console.error(error);
+        }
+      }
+      return saved;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
   };
 }

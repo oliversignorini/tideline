@@ -1,1 +1,79 @@
-export {};
+// React bindings: a Provider holding the client `openClient` returns, and hooks typed from the
+// app's own collection and command definitions. Every read is `useSyncExternalStore`.
+import type { AnyApplier, Client, Collections, DataOf } from "@tideline/client";
+import type { RowRef, Scope, Uuid } from "@tideline/protocol";
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+
+/** A row of `kind` with its data typed. */
+export interface TypedRow<Kind extends string, Data> extends RowRef {
+  kind: Kind;
+  data: Data;
+}
+
+// shortcut: the local store exists only in the browser, so a server render shows no rows and
+// an offline, idle status; hydrate-from-server data would need a server snapshot API.
+const NO_ROWS: readonly never[] = [];
+const SERVER_STATUS = { online: false, pending: 0, error: undefined };
+
+/**
+ * Makes the Provider and hooks for one app from its definitions: the same `collections` and
+ * `appliers` it opens the client with, so a collection's rows and a command's args are typed.
+ */
+export function createTideline<
+  C extends Collections,
+  Appliers extends Record<string, AnyApplier>,
+>(definitions: { collections: C; appliers: Appliers }) {
+  void definitions; // only their types are used
+  const Context = createContext<Client | null>(null);
+
+  function useClient() {
+    const client = useContext(Context);
+    if (!client) throw new Error("tideline hooks must be used inside <Provider>.");
+    return client;
+  }
+
+  function Provider({ client, children }: { client: Client; children?: ReactNode }) {
+    return createElement(Context.Provider, { value: client }, children);
+  }
+
+  /** Every row of `kind`, pending commands' effects included. Re-renders when it changes. */
+  function useCollection<Kind extends keyof C & string>(
+    kind: Kind,
+  ): readonly TypedRow<Kind, DataOf<C, Kind>>[] {
+    const collection = useClient().store.collection(kind);
+    // The store holds whatever the server sent; the definition is the app's word for it.
+    return useSyncExternalStore(
+      collection.subscribe,
+      collection.all,
+      () => NO_ROWS,
+    ) as readonly TypedRow<Kind, DataOf<C, Kind>>[];
+  }
+
+  /** Runs `name`: the result shows at once, the promise gives the command id once queued. */
+  function useCommand<Name extends keyof Appliers & string>(name: Name) {
+    const { commands } = useClient();
+    return useCallback(
+      (
+        scope: Scope,
+        args: Parameters<Appliers[Name]>[1],
+        options?: { base_versions?: RowRef[] },
+      ): Promise<Uuid> => commands.run(scope, name, args as Record<string, unknown>, options),
+      [commands, name],
+    );
+  }
+
+  /** Online, how many commands wait for the server, and why the last sync failed. */
+  function useSyncStatus() {
+    const client = useClient();
+    return useSyncExternalStore(client.subscribe, client.status, () => SERVER_STATUS);
+  }
+
+  return { Provider, useCollection, useCommand, useSyncStatus };
+}

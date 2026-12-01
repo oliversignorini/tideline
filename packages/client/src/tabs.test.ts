@@ -262,3 +262,56 @@ it("leads again after a failed start, so a lone tab still syncs", async () => {
   expect(pageErrors).toEqual([]);
   await context.close();
 }, 60_000);
+
+it("gives every tab the sync status, and tells it of each outbox change", async () => {
+  const context = await browser.newContext();
+  const [first, second] = [await context.newPage(), await context.newPage()];
+  await open(first, []);
+  await first.waitForFunction(() => client.leading());
+  await open(second, []);
+  await second.evaluate(() => {
+    const heard: number[] = [];
+    Object.assign(globalThis, { heard });
+    client.subscribe(() => heard.push(client.status().pending));
+  });
+  const heard = () => second.evaluate(() => (globalThis as unknown as { heard: number[] }).heard);
+
+  // The leader's failed round shows in the follower.
+  await first.route("**/api/**", (route) => route.abort());
+  await second.evaluate(() => client.sync());
+  await second.waitForFunction(() => client.status().error !== undefined);
+  await first.unroute("**/api/**");
+
+  // Offline, so no sync round touches the outbox: only the paths under test do.
+  await context.setOffline(true);
+  await second.waitForFunction(() => !client.status().online);
+
+  // The follower's own command counts at once.
+  expect(
+    await second.evaluate(() => {
+      void client.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "own" });
+      return client.status().pending;
+    }),
+  ).toBe(1);
+  expect(await heard()).toContain(1);
+
+  // The leader's command reaches it in the leader's "outbox" message.
+  await first.evaluate(() =>
+    client.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "leader's" }),
+  );
+  await second.waitForFunction(() => client.status().pending === 2);
+  expect(await heard()).toContain(2);
+
+  // The leader's last command reaches only its disk; the follower learns of it on takeover.
+  await first.evaluate(async () => {
+    BroadcastChannel.prototype.postMessage = () => {};
+    await client.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "unsaid" });
+  });
+  expect(await second.evaluate(() => client.status().pending)).toBe(2);
+  await first.close();
+  await second.waitForFunction(() => client.leading());
+  await second.waitForFunction(() => client.status().pending === 3);
+  expect(await heard()).toContain(3);
+  expect(pageErrors).toEqual([]);
+  await context.close();
+}, 60_000);

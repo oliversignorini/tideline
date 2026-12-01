@@ -445,6 +445,31 @@ describe("sync loop", () => {
   }, 20_000);
 });
 
+describe("status", () => {
+  it("reports online, the pending count and the last error, calling back on each change", async () => {
+    const c = await open();
+    await c.sync.sync();
+    let calls = 0;
+    c.sync.subscribe(() => calls++);
+    expect(c.sync.status()).toEqual({ online: true, pending: 0, error: undefined });
+
+    c.net.set(false);
+    expect(c.sync.status()).toEqual({ online: false, pending: 0, error: undefined });
+    await c.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "x" });
+    expect(c.sync.status()).toEqual({ online: false, pending: 1, error: undefined });
+    expect(c.sync.status()).toBe(c.sync.status()); // stable between changes, for useSyncExternalStore
+    expect(calls).toBe(2);
+
+    c.failWith(new Response(null, { status: 500 }));
+    c.net.set(true, { quiet: true });
+    await expect(c.sync.sync()).rejects.toThrow();
+    expect(c.sync.status()).toMatchObject({ pending: 1, error: { code: "internal_error" } });
+
+    await c.sync.sync();
+    expect(c.sync.status()).toEqual({ online: true, pending: 0, error: undefined });
+  });
+});
+
 describe("live stream", () => {
   it("brings a change made by client A to client B without B polling", async () => {
     // Polling runs on setInterval: frozen, so only the stream can tell B.

@@ -5,11 +5,19 @@
 // may have written what it never got to broadcast.
 import type { Row, RowRef, Scope } from "@tideline/protocol";
 
-import { openCommands, type Applier, type Commands } from "./commands";
-import { openOutbox, type Outbox, type OutboxEntry } from "./outbox";
+import { openCommands, type AnyApplier, type Commands } from "./commands";
+import { openOutbox, sendable, type Outbox, type OutboxEntry } from "./outbox";
 import { openIndexedDbStorage, type Storage } from "./storage";
 import { openLocalStore, type LocalStore } from "./store";
-import { openSync, retryDelay, type Network, type Sync } from "./sync";
+import {
+  browserNetwork,
+  openSync,
+  retryDelay,
+  SyncError,
+  type Network,
+  type Sync,
+  type SyncStatus,
+} from "./sync";
 
 export interface Client {
   /** What the app reads. */
@@ -20,6 +28,11 @@ export interface Client {
   commands: Commands;
   /** Syncs now in the leader; a follower asks the leader and resolves at once. */
   sync(): Promise<void>;
+  /** Online, commands not yet answered, and why the syncing tab's last round failed. The
+   * same object until it changes, so it can back `useSyncExternalStore`. */
+  status(): SyncStatus;
+  /** Called when the status changes. Returns the unsubscribe. */
+  subscribe(listener: () => void): () => void;
   /** Whether this tab is the one syncing. */
   leading(): boolean;
   close(): void;
@@ -31,6 +44,7 @@ type Message =
   | { type: "outbox"; queue: readonly OutboxEntry[] }
   | { type: "ran"; ids: string[]; error?: string }
   | { type: "leader" }
+  | { type: "error"; error?: { message: string; status?: number; code?: string } }
   // follower → leader
   | { type: "run"; entries: OutboxEntry[] }
   | { type: "sync" };
@@ -44,11 +58,11 @@ export async function openClient({
   scopes,
   headers,
   fetch,
-  network,
+  network = browserNetwork,
 }: {
   name: string;
   schemaHash: string;
-  appliers: Record<string, Applier>;
+  appliers: Record<string, AnyApplier>;
   url: string;
   scopes: Scope[];
   headers?: Record<string, string>;
@@ -106,14 +120,32 @@ export async function openClient({
     },
   };
 
+  // Kept here, not on `queue`: a takeover replaces `queue`, and sync's status must still hear.
+  const listeners = new Set<() => void>();
+  /** Every change to `queue`, in any tab's role, goes through here (Outbox.subscribe). */
+  const changed = () => {
+    for (const listener of listeners) {
+      // One broken subscriber must not hide the change from the rest or lose a save.
+      try {
+        listener();
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  };
   const outbox: Outbox = {
     all: () => queue.all(),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     update(transition) {
       const before = queue.all();
       const next = transition(before);
       if (leading) {
         const saved = queue.update(() => next);
         post({ type: "outbox", queue: next });
+        changed();
         return saved;
       }
       // shortcut: a follower only appends (commands.run); changing queued commands
@@ -123,6 +155,7 @@ export async function openClient({
         return Promise.reject(new Error("Only the syncing tab changes queued commands."));
       const added = next.slice(before.length);
       void queue.update(() => next);
+      changed();
       post({ type: "run", entries: added });
       return Promise.all(
         added.map(
@@ -137,6 +170,41 @@ export async function openClient({
       ).then(() => {});
     },
   };
+
+  // The status every tab shows: its own network and outbox copy, the leader's last error.
+  // shortcut: a tab that opens after the leader's last failure hears of it only on the next
+  // change; have the leader answer new tabs if a stale "no error" matters.
+  let lastError: unknown;
+  const status = (): SyncStatus => ({
+    online: network.online(),
+    pending: sendable(queue.all()).length,
+    error: lastError,
+  });
+  let current = status();
+  const statusListeners = new Set<() => void>();
+  const report = () => {
+    const next = status();
+    if (
+      next.online === current.online &&
+      next.pending === current.pending &&
+      next.error === current.error
+    )
+      return;
+    current = next;
+    for (const listener of statusListeners) {
+      try {
+        listener();
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  };
+  const setError = (next: unknown) => {
+    lastError = next;
+    report();
+  };
+  listeners.add(report);
+  const unsubscribeNetwork = network.subscribe(report);
 
   const commands = openCommands({ store, outbox, appliers });
   /** Set whenever this tab leads. */
@@ -170,8 +238,10 @@ export async function openClient({
         const ids = new Set(message.queue.map((e) => e.command.id));
         const own = [...waiting.values()].map((w) => w.entry).filter((e) => !ids.has(e.command.id));
         void queue.update(() => [...message.queue, ...own]);
+        changed();
         commands.rebase();
       }
+      if (message.type === "error") setError(message.error && revive(message.error));
       if (message.type === "ran") answer(message.ids, message.error);
       // A new leader missed what was sent to the old one.
       if (message.type === "leader" && waiting.size)
@@ -194,6 +264,7 @@ export async function openClient({
     const onDisk = new Set(queue.all().map((e) => e.command.id));
     const own = [...waiting.values()].map((w) => w.entry).filter((e) => !onDisk.has(e.command.id));
     const saved = queue.update((q) => [...q, ...own]);
+    changed();
     commands.rebase();
     for (const { settle } of waiting.values())
       saved.then(
@@ -215,7 +286,25 @@ export async function openClient({
       network,
     });
     try {
-      await loop;
+      const sync = await loop;
+      if (closed) return;
+      const follow = () => {
+        const { error: next } = sync.status();
+        if (next === lastError) return;
+        setError(next);
+        // Plain fields: an error object may not survive the channel.
+        post({
+          type: "error",
+          error:
+            next === undefined
+              ? undefined
+              : next instanceof SyncError
+                ? { message: next.message, status: next.status, code: next.code }
+                : { message: String(next) },
+        });
+      };
+      sync.subscribe(follow);
+      follow();
     } catch (error) {
       // Give the lock up, and stop writing, so another tab can lead (or this one, retrying).
       leading = toDisk = false;
@@ -249,6 +338,11 @@ export async function openClient({
       post({ type: "sync" });
       return Promise.resolve();
     },
+    status: () => current,
+    subscribe(listener) {
+      statusListeners.add(listener);
+      return () => statusListeners.delete(listener);
+    },
     leading: () => leading,
     close() {
       if (closed) return;
@@ -262,6 +356,11 @@ export async function openClient({
       void loop?.then((l) => l.close()).catch(() => {});
       channel.close();
       storage.close();
+      unsubscribeNetwork();
     },
   };
 }
+
+/** An error as the leader sent it. */
+const revive = ({ message, status, code }: { message: string; status?: number; code?: string }) =>
+  code === undefined ? new Error(message) : new SyncError(status ?? 0, code, message);

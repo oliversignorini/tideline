@@ -11,3 +11,6 @@ adapters/django/
 
 # Synced from dotfiles (sync-standards.sh): reformatting here drifts from the source
 .github/workflows/
+
+# Local tool caches (impeccable hook), git-excluded
+.impeccable/
