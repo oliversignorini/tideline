@@ -93,7 +93,8 @@ class RedisBroker:
 
     def __init__(self, url: str) -> None:
         self._url = url
-        self._client = Redis.from_url(url)
+        # Bounded: a publish runs on the writing request's thread.
+        self._client = Redis.from_url(url, socket_connect_timeout=2, socket_timeout=2)
 
     def publish(self, scope: str) -> None:
         self._client.publish(_channel(scope), b"")
@@ -145,22 +146,28 @@ def _frame(event: dict[str, Any]) -> bytes:
     return f"event: seq\ndata: {json.dumps(event)}\n\n".encode()
 
 
+def _positions(scopes: list[str]) -> dict[str, tuple[int, str]]:
+    return {scope: selectors.position(scope) for scope in scopes}
+
+
 async def events(scopes: list[str]) -> AsyncIterator[bytes]:
     """The SSE body: one ``seq`` event per scope on open, then one each time a
     scope's position moves, and a ``: ping`` when quiet. Ends only when the
-    client goes away (the ASGI server cancels it)."""
+    client goes away (the ASGI server cancels it), or when the broker fails,
+    which the client counts as the stream being down."""
+    # Before touching the broker: a proxy in front sees bytes at once (keel's footgun 2).
+    yield b": connected\n\n"
+    scopes = list(dict.fromkeys(scopes))
     async with broker().listen(scopes) as wait:
-        # Before the first read: a proxy in front sees bytes at once (keel's footgun 2).
-        yield b": connected\n\n"
         sent: dict[str, tuple[int, str]] = {}
-        moved: list[str] = list(dict.fromkeys(scopes))
+        moved = scopes
         while True:
-            for scope in moved:
-                seq, epoch = await sync_to_async(selectors.position)(scope)
-                if sent.get(scope) != (seq, epoch):
-                    sent[scope] = (seq, epoch)
-                    yield _frame({"scope": scope, "seq": seq, "epoch": epoch})
+            for scope, now in (await sync_to_async(_positions)(moved)).items():
+                if sent.get(scope) != now:
+                    sent[scope] = now
+                    yield _frame({"scope": scope, "seq": now[0], "epoch": now[1]})
             poked = await wait(HEARTBEAT_SECONDS)
             if poked is None:
                 yield b": ping\n\n"
-            moved = [] if poked is None else [poked]
+            # A quiet spell re-reads every scope, so a lost poke costs at most one heartbeat.
+            moved = scopes if poked is None else [poked]
