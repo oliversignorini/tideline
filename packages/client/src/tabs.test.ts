@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createDemoServer } from "@tideline/protocol/demo";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 
 import type { Client } from "./index";
 
@@ -16,6 +16,7 @@ let vite: ViteDevServer;
 let browser: Browser;
 let origin: string;
 const pageErrors: Error[] = [];
+beforeEach(() => void (pageErrors.length = 0));
 
 beforeAll(async () => {
   vite = await createServer({
@@ -215,9 +216,13 @@ it("keeps a follower's command when the leader's disk write fails", async () => 
       throw new Error("disk full");
     };
   });
-  await second.evaluate(() =>
-    client.commands.run("a", "notes.create", { id: crypto.randomUUID(), title: "disk full" }),
+  // Not on disk, so not durable: the follower's run rejects, as the leader's own would.
+  const ran = await second.evaluate(() =>
+    client.commands
+      .run("a", "notes.create", { id: crypto.randomUUID(), title: "disk full" })
+      .then(() => "resolved", (e: Error) => e.message),
   );
+  expect(ran).toContain("disk full");
   await second.evaluate(() => client.sync());
   await Promise.all([shows(first, "disk full"), shows(second, "disk full")]);
   expect(pageErrors).toEqual([]);
