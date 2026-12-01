@@ -1,16 +1,12 @@
-// The notes demo: `?user=ann&scope=a` (the defaults) picks the reference server's demo user.
-// `?device=<any>` gives a window its own local copy, so two windows of one browser profile sync
-// through the server as two devices would, not as two tabs of one device.
+// The notes demo. Its query string settings: `./config.ts`.
 import { openClient } from "@tideline/client";
 import { useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 
+import { demoConfig } from "./config";
 import { appliers, collections, Provider, useCollection, useCommand, useSyncStatus } from "./notes";
 
-const params = new URLSearchParams(location.search);
-const user = params.get("user") ?? "ann";
-const scope = params.get("scope") ?? "a";
-const device = params.get("device") ?? "";
+const { user, scope, device, url, schemaHash, headers } = demoConfig(location.search);
 
 function Notes() {
   const notes = useCollection("note");
@@ -86,10 +82,10 @@ function Notes() {
 
 const client = await openClient({
   name: `tideline-demo-${user}-${scope}-${device}`,
-  schemaHash: "1",
-  url: "/api",
+  schemaHash,
+  url,
   scopes: [scope],
-  headers: { authorization: `Bearer ${user}` },
+  headers,
   collections,
   appliers,
 });
