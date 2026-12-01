@@ -24,6 +24,8 @@ export interface LocalStore {
   synced(kind: string, id: string): Row | undefined;
   /** Replaces every pending effect. Memory only: the outbox is what survives a reload. */
   setPending(pending: Pending): void;
+  /** Rereads the synced rows from disk, for a tab that takes over writing them (D13). */
+  reload(): Promise<void>;
 }
 
 const rowKey = (kind: string, id: string) => `${kind}/${id}`;
@@ -133,6 +135,17 @@ export async function openLocalStore({
         entry.pending = undefined;
       }
       for (const [kind, rows] of pending) kindOf(kind).pending = rows;
+      changed(touched);
+    },
+
+    async reload() {
+      const rows = await storage.getAll<Row>("rows");
+      const touched = new Set(kinds.keys());
+      for (const entry of kinds.values()) entry.rows = new Map();
+      for (const row of rows) {
+        kindOf(row.kind).rows.set(row.id, row);
+        touched.add(row.kind);
+      }
       changed(touched);
     },
   };
