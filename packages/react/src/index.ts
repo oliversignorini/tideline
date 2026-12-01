@@ -41,7 +41,7 @@ export function createTideline<
   /** Holds `client`, which must be opened with every collection these hooks are typed by. */
   function Provider({ client, children }: { client: Client; children?: ReactNode }) {
     for (const kind of Object.keys(definitions.collections))
-      if (!(kind in client.collections))
+      if (!Object.hasOwn(client.collections, kind))
         throw new Error(`The client was opened without the collection "${kind}".`);
     return createElement(Context.Provider, { value: client }, children);
   }
