@@ -213,6 +213,19 @@ describe("sync loop", () => {
     ]);
   });
 
+  it("pushes a burst of commands by itself, in one push, with no sync() call", async () => {
+    const c = await open();
+    await c.sync.sync();
+    const before = c.requests.length;
+    for (const id of ["n1", "n2", "n3"])
+      void c.commands.run("a", "notes.create", { id, title: id });
+    await vi.waitFor(() => expect(c.outbox.all()).toEqual([]));
+    expect(c.requests.slice(before).filter((r) => r.startsWith("POST"))).toEqual([
+      "POST /push (3)",
+    ]);
+    expect(byId(c.notes.all())).toEqual(await serverRows(c.server));
+  });
+
   it("keeps its place across a reload and pulls only what changed since", async () => {
     const server = createDemoServer();
     const name = freshName();

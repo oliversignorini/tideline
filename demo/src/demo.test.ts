@@ -78,3 +78,30 @@ it("shows each window's edits in the other, offline edits after reconnecting", a
   await one.page.getByRole("status").getByText("0 waiting").waitFor();
   expect(pageErrors).toEqual([]);
 }, 60_000);
+
+it("syncs two tabs of one profile, offline edits from both after reconnecting", async () => {
+  // The M2 checkpoint: one browser, two tabs of the demo. They share a local copy, so one syncs.
+  const { context, page: first } = await openWindow();
+  const second = await context.newPage();
+  second.on("pageerror", (error) => pageErrors.push(error));
+  await second.goto(origin);
+  await second.getByRole("status").getByText("online").waitFor();
+
+  await context.setOffline(true);
+  await second.getByRole("status").getByText("offline").waitFor();
+  await add(first, "offline in first");
+  await add(second, "offline in second");
+  // Each tab shows the other's edit at once, both waiting to be sent.
+  for (const page of [first, second]) {
+    await note(page, "offline in first").waitFor();
+    await note(page, "offline in second").waitFor();
+    await page.getByRole("status").getByText("2 waiting").waitFor();
+  }
+
+  await context.setOffline(false);
+  for (const page of [first, second]) await page.getByRole("status").getByText("0 waiting").waitFor();
+  const other = await openWindow();
+  await note(other.page, "offline in first").waitFor();
+  await note(other.page, "offline in second").waitFor();
+  expect(pageErrors).toEqual([]);
+}, 60_000);
