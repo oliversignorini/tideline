@@ -15,7 +15,8 @@ export interface Client {
   /** What the app reads. */
   store: LocalStore;
   /** What the app writes through. In a follower, `run` settles once the leader holds the
-   * command: on disk, or in memory only if its disk write failed (it is still pushed). */
+   * command: it resolves when that is on disk and rejects, like the leader's own, when only
+   * in memory (still shown and pushed, but lost if the leader dies first). */
   commands: Commands;
   /** Syncs now in the leader; a follower asks the leader and resolves at once. */
   sync(): Promise<void>;
@@ -28,7 +29,7 @@ type Message =
   // leader → followers
   | { type: "rows"; put?: Row[]; delete?: RowRef[] }
   | { type: "outbox"; queue: readonly OutboxEntry[] }
-  | { type: "ran"; ids: string[] }
+  | { type: "ran"; ids: string[]; error?: string }
   | { type: "leader" }
   // follower → leader
   | { type: "run"; entries: OutboxEntry[] }
@@ -117,6 +118,7 @@ export async function openClient({
       }
       // shortcut: a follower only appends (commands.run); changing queued commands
       // (supersede, discard) happens in the leading tab. Forward edits if a follower needs them.
+      if (closed) return Promise.reject(new Error("The client is closed."));
       if (next.length < before.length || before.some((e, i) => next[i] !== e))
         return Promise.reject(new Error("Only the syncing tab changes queued commands."));
       const added = next.slice(before.length);
@@ -151,11 +153,12 @@ export async function openClient({
         // A resend after a handover may repeat a command the leader already has.
         const fresh = message.entries.filter((e) => !have.has(e.command.id));
         // A failed disk write still leaves the command in memory, pushed like the rest
-        // (Outbox.update), so the follower hears it was taken either way: the tabs agree.
-        outbox
-          .update((q) => [...q, ...fresh])
-          .catch((error: unknown) => console.error(error))
-          .then(() => post({ type: "ran", ids }));
+        // (Outbox.update); the follower's run rejects as this tab's own would, so it isn't
+        // taken as durable.
+        outbox.update((q) => [...q, ...fresh]).then(
+          () => post({ type: "ran", ids }),
+          (error: unknown) => post({ type: "ran", ids, error: String(error) }),
+        );
         commands.rebase();
         continue;
       }
@@ -167,7 +170,7 @@ export async function openClient({
         void queue.update(() => [...message.queue, ...own]);
         commands.rebase();
       }
-      if (message.type === "ran") answer(message.ids);
+      if (message.type === "ran") answer(message.ids, message.error);
       // A new leader missed what was sent to the old one.
       if (message.type === "leader" && waiting.size)
         post({ type: "run", entries: [...waiting.values()].map((w) => w.entry) });
@@ -223,7 +226,7 @@ export async function openClient({
   const closing = new AbortController();
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
-  // Aborted by close() while waiting, or lead() failed (logged): ask again after a backoff,
+  // Aborted by close() while waiting, or lead() failed: ask again after a backoff,
   // so even a lone tab ends up syncing.
   const elect = (attempt: number): void =>
     void locks
@@ -246,6 +249,7 @@ export async function openClient({
     },
     leading: () => leading,
     close() {
+      if (closed) return;
       // The last tick's changes, before the lock goes.
       if (batch) channel.postMessage(batch);
       closed = true;

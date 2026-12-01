@@ -203,7 +203,7 @@ stateDiagram-v2
 
 **Sync loop.** Push the queued and sent commands, then pull until `has_more` is false. After every pull the client rebuilds its view: server state, then every `queued` and `sent` command, and every `accepted` one whose `seq` the pull has not reached, re-applied on top, in order.
 
-**Many tabs.** One tab per database syncs and owns the outbox; the others hand it their commands. If its disk write of a handed-over command fails, the command stays in its memory and is still pushed, so the handing tab is told it was taken (its `run` resolves) and keeps showing it: every tab agrees. A tab's own `run` rejects on a failed disk write, but its command stays queued in memory all the same.
+**Many tabs.** One tab per database syncs and owns the outbox; the others hand it their commands. A follower's `run` settles like the syncing tab's own: it resolves once the command is on disk, and rejects if that disk write fails. The command then stays queued in the syncing tab's memory, shown in every tab and still pushed, but a crash before that push loses it.
 
 ## Conformance
 
