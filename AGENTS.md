@@ -16,7 +16,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - `packages/client`: browser core: local store, outbox, sync loop, live stream, multi-tab.
 - `packages/react`: React bindings.
 - `adapters/django`, `adapters/drizzle`: server adapters. Each must pass the conformance suite.
-- `demo/`: one small app run against every adapter. `pnpm reference-server`, then `TIDELINE_URL=<base-url> pnpm --filter @tideline/demo dev` (default `http://127.0.0.1:4100`); `?user=bob&scope=b` switches the demo user.
+- `demo/`: one small app run against every adapter. `pnpm reference-server`, then `TIDELINE_URL=<base-url> pnpm --filter @tideline/demo dev` (default `http://127.0.0.1:4100`); `?device=2` makes a second window of one browser its own device; `?user=bob&scope=b` switches the demo user.
 
 ## Rules
 

@@ -10,8 +10,9 @@ export const appliers = {
   "notes.create": (tx: Tx, args: { id: string; title: string }) =>
     tx.put("note", args.id, { title: args.title }),
   "notes.rename": (tx: Tx, args: { id: string; title: string }) => {
-    if (!tx.get("note", args.id)) throw new Error("No such note.");
-    tx.put("note", args.id, { title: args.title });
+    const note = tx.get("note", args.id);
+    if (!note) throw new Error("No such note.");
+    tx.put("note", args.id, { ...note.data, title: args.title });
   },
   "notes.delete": (tx: Tx, args: { id: string }) => tx.delete("note", args.id),
 };

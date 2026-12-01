@@ -1,4 +1,6 @@
 // The notes demo: `?user=ann&scope=a` (the defaults) picks the reference server's demo user.
+// `?device=<any>` gives a window its own local copy, so two windows of one browser profile sync
+// through the server as two devices would, not as two tabs of one device.
 import { openClient, type Client } from "@tideline/client";
 import { useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,6 +10,7 @@ import { appliers, collections, Provider, useCollection, useCommand, useSyncStat
 const params = new URLSearchParams(location.search);
 const user = params.get("user") ?? "ann";
 const scope = params.get("scope") ?? "a";
+const device = params.get("device") ?? "";
 
 function Notes({ client }: { client: Client }) {
   const notes = useCollection("note");
@@ -17,7 +20,8 @@ function Notes({ client }: { client: Client }) {
   const remove = useCommand("notes.delete");
   const [title, setTitle] = useState("");
 
-  // shortcut: a run doesn't push by itself, so each edit asks for a sync; fine for a demo.
+  // shortcut: a run doesn't push by itself, so each edit asks for a sync; drop this once the
+  // client pushes when its outbox grows.
   const send = (queued: Promise<unknown>) =>
     queued.then(() => client.sync()).catch((error: unknown) => console.error(error));
 
@@ -76,7 +80,7 @@ function Notes({ client }: { client: Client }) {
 }
 
 const client = await openClient({
-  name: `tideline-demo-${user}-${scope}`,
+  name: `tideline-demo-${user}-${scope}-${device}`,
   schemaHash: "1",
   url: "/api",
   scopes: [scope],

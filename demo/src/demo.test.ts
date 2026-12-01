@@ -6,13 +6,14 @@ import { fileURLToPath } from "node:url";
 import { createDemoServer } from "@tideline/protocol/demo";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 
 let reference: { url: string; close(): Promise<void> };
 let vite: ViteDevServer;
 let browser: Browser;
 let origin: string;
 const pageErrors: Error[] = [];
+beforeEach(() => void (pageErrors.length = 0));
 
 beforeAll(async () => {
   reference = await createDemoServer().listen(0);
@@ -35,7 +36,7 @@ afterAll(async () => {
 });
 
 /** A separate browser profile: its own IndexedDB, so its own syncing tab. */
-async function window() {
+async function openWindow() {
   const context = await browser.newContext();
   const page = await context.newPage();
   page.on("pageerror", (error) => pageErrors.push(error));
@@ -52,8 +53,8 @@ async function add(page: Page, title: string) {
 const note = (page: Page, title: string) => page.getByRole("textbox", { name: `Note: ${title}` });
 
 it("shows each window's edits in the other, offline edits after reconnecting", async () => {
-  const one = await window();
-  const two = await window();
+  const one = await openWindow();
+  const two = await openWindow();
 
   await add(one.page, "from one");
   await note(two.page, "from one").waitFor();
