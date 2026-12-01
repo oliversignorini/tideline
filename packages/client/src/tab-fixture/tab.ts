@@ -1,8 +1,10 @@
 // One browser tab of the many-tabs test (tabs.test.ts): a client on the notes demo, as ann.
-import { openClient, type Applier } from "../index";
+import { collection, openClient, type ApplierTx } from "../index";
 
-const appliers: Record<string, Applier> = {
-  "notes.create": (tx, args) => tx.put("note", args.id as string, { title: args.title }),
+const collections = { note: collection<{ title: string }>() };
+const appliers = {
+  "notes.create": (tx: ApplierTx<typeof collections>, args: { id: string; title: string }) =>
+    tx.put("note", args.id, { title: args.title }),
 };
 
 const client = await openClient({

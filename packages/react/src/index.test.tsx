@@ -1,34 +1,28 @@
 // @vitest-environment jsdom
 import "fake-indexeddb/auto";
 
-import {
-  type ApplierTx,
-  type Network,
-  openCommands,
-  openIndexedDbStorage,
-  openLocalStore,
-  openOutbox,
-  openSync,
-} from "@tideline/client";
+import { collection, openClient, type ApplierTx, type Network } from "@tideline/client";
 import { createDemoServer } from "@tideline/protocol/demo";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, expect, expectTypeOf, it } from "vitest";
 
-import { createTideline, type Client } from "./index";
+import { createTideline } from "./index";
 
 interface Note {
   title: string;
 }
 
+// The app's definitions: what each collection holds, and what each command does locally.
+const collections = { note: collection<Note>() };
 const appliers = {
-  "notes.create": (tx: ApplierTx, args: { id: string; title: string }) =>
+  "notes.create": (tx: ApplierTx<typeof collections>, args: { id: string; title: string }) =>
     tx.put("note", args.id, { title: args.title }),
 };
 
-const { Provider, useCollection, useCommand, useSyncStatus } = createTideline<
-  { note: Note },
-  typeof appliers
->();
+const { Provider, useCollection, useCommand, useSyncStatus } = createTideline({
+  collections,
+  appliers,
+});
 
 let online = true;
 const changes = new EventTarget();
@@ -52,29 +46,25 @@ afterEach(() => {
 });
 
 let dbCount = 0;
-async function openClient(): Promise<Client> {
+/** The multi-tab client (D13), alone in its database, on the demo server as ann. */
+async function open({ failing = false } = {}) {
   const server = createDemoServer();
-  const storage = await openIndexedDbStorage(`tideline-react-${++dbCount}`);
-  const store = await openLocalStore({ storage, schemaHash: "h1" });
-  const outbox = await openOutbox(storage);
-  const commands = openCommands({ store, outbox, appliers });
-  const sync = await openSync({
+  const client = await openClient({
+    name: `tideline-react-${++dbCount}`,
+    schemaHash: "h1",
     url: "http://tideline.test",
     scopes: ["a"],
     headers: { authorization: "Bearer ann" },
-    storage,
-    store,
-    outbox,
-    commands,
+    appliers,
     fetch: async (input, init) => {
       if (!online) throw new TypeError("Failed to fetch");
+      if (failing) return new Response(null, { status: 500 });
       return server.handle(new Request(input, init));
     },
     network,
   });
-  opened.push(sync, storage);
-  await sync.sync();
-  return { store, commands, sync };
+  opened.push(client);
+  return client;
 }
 
 function Notes() {
@@ -97,7 +87,7 @@ function Notes() {
 }
 
 it("shows a command's result at once and the sync status as it changes", async () => {
-  const client = await openClient();
+  const client = await open();
   render(
     <Provider client={client}>
       <Notes />
@@ -118,7 +108,7 @@ it("shows a command's result at once and the sync status as it changes", async (
 });
 
 it("re-renders when the server sends rows", async () => {
-  const client = await openClient();
+  const client = await open();
   render(
     <Provider client={client}>
       <Notes />
@@ -130,6 +120,16 @@ it("re-renders when the server sends rows", async () => {
     });
   });
   expect(screen.getByRole("listitem").textContent).toBe("From the server");
+});
+
+it("shows why the last sync failed, once the syncing tab starts", async () => {
+  const client = await open({ failing: true });
+  render(
+    <Provider client={client}>
+      <Notes />
+    </Provider>,
+  );
+  await screen.findByText("online, 0 pending, failed");
 });
 
 it("refuses a hook outside the Provider", () => {
@@ -149,4 +149,13 @@ export function typedHooks() {
   void create("a", { id: "n1" });
   // @ts-expect-error not a command
   useCommand("notes.archive");
+}
+
+/** Appliers write what the collection definitions say. */
+export function typedAppliers(tx: ApplierTx<typeof collections>) {
+  expectTypeOf(tx.get("note", "n1")!.data).toEqualTypeOf<Note>();
+  // @ts-expect-error a note has no body
+  tx.put("note", "n1", { body: "x" });
+  // @ts-expect-error not a collection
+  tx.put("task", "t1", {});
 }
