@@ -92,7 +92,7 @@ const seqFrame = (scope: string, seq: number, epoch: string) =>
 /** The server as `fetch`, failing like a dropped connection while the network is off. */
 function wire(server: Server, net: ReturnType<typeof fakeNetwork>, stream?: FakeStream) {
   const requests: string[] = [];
-  let failures: Response[] = [];
+  let failures: (Response | Promise<Response>)[] = [];
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     if (!net.network.online()) throw new TypeError("Failed to fetch");
     const req = new Request(input, init);
@@ -103,7 +103,11 @@ function wire(server: Server, net: ReturnType<typeof fakeNetwork>, stream?: Fake
     const failure = failures.shift();
     return failure ?? server.handle(req);
   };
-  return { fetch, requests, failWith: (...responses: Response[]) => (failures = responses) };
+  return {
+    fetch,
+    requests,
+    failWith: (...responses: (Response | Promise<Response>)[]) => (failures = responses),
+  };
 }
 
 /** Pushes straight to the server as ann: another client's write. */
@@ -238,6 +242,39 @@ describe("sync loop", () => {
     const before = c.requests.length;
 
     await c.commands.run("a", "notes.create", { id: "n1", title: "n1" });
+    await vi.advanceTimersByTimeAsync(900);
+    // A round runs on IndexedDB's own (real) timers: give one the time it would take to send.
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(c.requests.length).toBe(before); // still backing off: no push
+
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.waitFor(() => expect(c.outbox.all()).toEqual([]));
+    expect(c.requests.slice(before)).toContain("POST /push (1)");
+  });
+
+  it("waits for the backoff of a round that fails after a command is queued", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0); // first retry at exactly 1s
+    const c = await open();
+    await c.sync.sync();
+    let fail!: () => void;
+    c.failWith(
+      new Promise<Response>(
+        (resolve) =>
+          (fail = () =>
+            resolve(
+              Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 }),
+            )),
+      ),
+    );
+    const round = c.sync.sync();
+    await vi.waitFor(() => expect(c.requests.at(-1)).toMatch(/^GET \/pull/)); // in flight
+    const before = c.requests.length;
+
+    await c.commands.run("a", "notes.create", { id: "n1", title: "n1" });
+    await vi.advanceTimersByTimeAsync(100); // the push debounce runs out mid-round
+    fail();
+    await expect(round).rejects.toMatchObject({ code: "internal_error" });
     await vi.advanceTimersByTimeAsync(900);
     // A round runs on IndexedDB's own (real) timers: give one the time it would take to send.
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
