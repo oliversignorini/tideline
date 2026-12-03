@@ -7,6 +7,7 @@
       "@tideline/protocol",
       "@tideline/client",
       "@tideline/react",
+      "@tideline/vue",
       "@tideline/drizzle",
       "@tideline/supabase"
     ]

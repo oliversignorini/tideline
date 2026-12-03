@@ -15,6 +15,7 @@ const PACKAGES = [
   "packages/protocol",
   "packages/client",
   "packages/react",
+  "packages/vue",
   "adapters/drizzle",
   "adapters/supabase",
 ];
@@ -106,6 +107,10 @@ if (command === "changeset") {
     pyproject: read(`${DJANGO}/pyproject.toml`),
     lock: read(`${DJANGO}/uv.lock`),
   });
+  const fixed = (JSON.parse(read(".changeset/config.json")) as { fixed: string[][] }).fixed[0];
+  const names = PACKAGES.map((d) => manifest(d).name);
+  if (fixed.toSorted().join() !== names.toSorted().join())
+    problems.push(`.changeset/config.json's fixed group is not ${names.join(", ")}`);
   for (const p of problems) console.error(`version mismatch: ${p}`);
   if (problems.length) {
     console.error(

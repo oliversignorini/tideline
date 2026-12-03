@@ -11,6 +11,7 @@ const PACKAGES = [
   "packages/protocol",
   "packages/client",
   "packages/react",
+  "packages/vue",
   "adapters/drizzle",
   "adapters/supabase",
 ];
@@ -21,6 +22,7 @@ const ENTRIES = [
   "@tideline/protocol/conformance",
   "@tideline/client",
   "@tideline/react",
+  "@tideline/vue",
   "@tideline/drizzle",
   "@tideline/drizzle/schema",
   "@tideline/supabase",
@@ -54,16 +56,22 @@ const tarballs = join(scratch, "tarballs");
 mkdirSync(tarballs);
 const deps: Record<string, string> = {};
 for (const dir of PACKAGES) {
-  const out = run(`pnpm pack --json --pack-destination ${q(tarballs)}`, join(repo, dir), true);
-  const packed = JSON.parse(out.slice(out.indexOf("{"))) as {
-    name: string;
-    filename: string;
-    files: { path: string }[];
-  };
-  deps[packed.name] = `file:${resolve(tarballs, packed.filename).replaceAll("\\", "/")}`;
-  for (const { path } of packed.files) {
-    check(path.startsWith("dist/") || ALWAYS.test(path), `${packed.name}: ${path} is outside dist`);
-    check(!TEST.test(path), `${packed.name}: ships the test ${path}`);
+  // No --json: an older pnpm (9, as a pnpm-run caller puts on PATH) lacks it for pack.
+  const before = new Set(readdirSync(tarballs));
+  run(`pnpm pack --pack-destination ${q(tarballs)}`, join(repo, dir), true);
+  const filename = readdirSync(tarballs).find((f) => !before.has(f));
+  if (!filename) throw new Error(`pnpm pack made no tarball in ${dir}`);
+  const name = json(join(repo, dir, "package.json")).name as string;
+  deps[name] = `file:${resolve(tarballs, filename).replaceAll("\\", "/")}`;
+  // A relative path: GNU tar reads "C:" in a Windows path as a remote host.
+  const files = run(`tar -tzf ${q(filename)}`, tarballs, true)
+    .split(/\s+/)
+    .filter((line) => line && !line.endsWith("/"))
+    .map((line) => line.replace(/^package\//, ""));
+  check(files.length > 0, `${name}: empty tarball`);
+  for (const path of files) {
+    check(path.startsWith("dist/") || ALWAYS.test(path), `${name}: ${path} is outside dist`);
+    check(!TEST.test(path), `${name}: ships the test ${path}`);
   }
 }
 
@@ -84,6 +92,7 @@ writeFileSync(
       dependencies: {
         ...deps,
         react: devVersion("packages/react", "react"),
+        vue: devVersion("packages/vue", "vue"),
         "drizzle-orm": devVersion("adapters/drizzle", "drizzle-orm"),
         pg: devVersion("adapters/drizzle", "pg"),
         "@supabase/supabase-js": devVersion("adapters/supabase", "@supabase/supabase-js"),
@@ -128,7 +137,7 @@ writeFileSync(
     // A few typed uses, so the declarations are exercised and not just resolved.
     `const run: (url: string) => Promise<{ name: string }[]> = m3.runConformance;`,
     `const id: string = m0.schema.$id;`,
-    `void run; void id; void m6.recordChange; void m7.tidelineChanges; void m5.createTideline;`,
+    `void run; void id; void m7.recordChange; void m8.tidelineChanges; void m5.createTideline; void m6.createTideline;`,
     `console.log("imported", Object.keys(entries).length, "entry points");`,
   ].join("\n"),
 );
