@@ -497,7 +497,10 @@ export async function runConformance(
         const [open, done] = [create("open"), createDone("done")];
         await commit(scopeA, open, done);
         const boot = await drain(a, scopeA, 0, epoch, OPEN);
-        expect(boot.rows.includes(noteId(open)), "a windowed bootstrap must carry rows in the window");
+        expect(
+          boot.rows.includes(noteId(open)),
+          "a windowed bootstrap must carry rows in the window",
+        );
         expect(
           !boot.rows.includes(noteId(done)) && !boot.deleted.includes(noteId(done)),
           "a windowed bootstrap must carry nothing about rows outside the window",

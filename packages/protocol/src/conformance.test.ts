@@ -170,7 +170,8 @@ describe("conformance", () => {
     }
   });
 
-  const broken: [string, string, (server: ReferenceServer) => typeof fetch][] = [
+  // The check a tamper must fail, or the checks when it breaks a hook more than one route uses.
+  const broken: [string, string | string[], (server: ReferenceServer) => typeof fetch][] = [
     [
       "a push that runs a batch backwards",
       "ordering",
@@ -189,10 +190,12 @@ describe("conformance", () => {
     [
       "a pull that drops tombstones",
       "tombstones",
-      // The writer's pulls only: other readers' tombstones belong to the revoked row check.
+      // The writer's whole pulls only: other readers' tombstones belong to the revoked row check,
+      // a windowed pull's to leaving a window.
       (s) =>
         fetcher(s, async (req, res) =>
-          req.headers.get("authorization") === "Bearer ann"
+          req.headers.get("authorization") === "Bearer ann" &&
+          !new URL(req.url).searchParams.has("windows")
             ? editPull((b) => (b.deleted = []))(req, res)
             : res,
         ),
@@ -336,7 +339,7 @@ describe("conformance", () => {
     ],
     [
       "an adapter that skips the read hook",
-      "scope isolation",
+      ["scope isolation", "on-demand fetch"],
       () => fetcher(createDemoServer({ canRead: () => true })),
     ],
     [
@@ -458,7 +461,7 @@ describe("conformance", () => {
     ],
     [
       "a pull that crashes on a malformed query",
-      "invalid input",
+      ["windowed bootstrap", "invalid input"],
       (s) => fetcher(s, crashOn400("/pull")),
     ],
     [
@@ -574,7 +577,11 @@ describe("conformance", () => {
     [
       "a windowed pull that never says a row left",
       "leaving a window",
-      (s) => fetcher(s, editPartialPull("windows", (b) => void (b.deleted = []))),
+      (s) =>
+        fetcher(
+          s,
+          editPartialPull("windows", (b) => void (b.deleted = [])),
+        ),
     ],
     [
       "a fetch that skips the row hook",
@@ -613,6 +620,6 @@ describe("conformance", () => {
       fetch: make(createDemoServer()),
       streamTimeoutMs: 300,
     });
-    expect(failed(results)).toEqual([check]);
+    expect(failed(results)).toEqual([check].flat());
   });
 });

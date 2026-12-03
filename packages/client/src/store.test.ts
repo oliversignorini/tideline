@@ -3,7 +3,13 @@ import "fake-indexeddb/auto";
 import type { Row } from "@tideline/protocol";
 import { describe, expect, it, vi } from "vitest";
 
-import { openIndexedDbStorage, openLocalStore } from "./index";
+import { openIndexedDbStorage, openLocalStore, type LocalStore } from "./index";
+
+/** Waits until each kind is read from disk: the store reads a kind on first use. */
+const loaded = (store: LocalStore, ...kinds: string[]) =>
+  Promise.all(
+    kinds.map((kind) => vi.waitFor(() => expect(store.collection(kind).read().loaded).toBe(true))),
+  );
 
 let dbCount = 0;
 const freshName = () => `tideline-test-${++dbCount}`;
@@ -17,7 +23,9 @@ const note = (id: string, title: string, version = 1): Row => ({
 
 async function open(name: string, schemaHash = "h1") {
   const storage = await openIndexedDbStorage(name);
-  return { storage, store: await openLocalStore({ storage, schemaHash }) };
+  const store = await openLocalStore({ storage, schemaHash });
+  await loaded(store, "note", "task");
+  return { storage, store };
 }
 
 describe("local store", () => {

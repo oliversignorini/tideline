@@ -7,12 +7,26 @@ import type { Row, RowRef, Scope, Uuid } from "@tideline/protocol";
 import type { Outbox, OutboxEntry } from "./outbox.ts";
 import type { LocalStore } from "./store.ts";
 
-/** A collection definition: the row data of one kind. Type-only; the server still decides. */
+/**
+ * How a client holds a kind (docs/protocol.md, "Partial pull" and "Loading"). Eager, the
+ * default: every row. Windowed: the rows in the server's windows named here. On demand: only
+ * what a read asked for by key, at most `max` rows. Eager and windowed kinds bootstrap in
+ * `priority` order, lowest first.
+ */
+export type Load =
+  | { mode?: "eager"; priority?: number }
+  | { mode: "windowed"; windows: string[]; priority?: number }
+  | { mode: "on_demand"; max?: number };
+
+/** A collection definition: the row data of one kind, typed only (the server still decides),
+ * and how it loads. */
 export interface CollectionDef<Data extends object = Record<string, unknown>> {
   readonly data?: Data;
+  readonly load?: Load;
 }
 /** Defines a collection whose rows hold `Data`: `{ note: collection<Note>() }`. */
-export const collection = <Data extends object>(): CollectionDef<Data> => ({});
+export const collection = <Data extends object>(load?: Load): CollectionDef<Data> =>
+  load ? { load } : {};
 /** An app's collection definitions, by kind. */
 export type Collections = Record<string, CollectionDef<object>>;
 /** The row data a collection definition gives its kind. */
@@ -76,11 +90,17 @@ export function openCommands({
   /** Throws if `strict`, the command being run, fails to apply. */
   function replay(entries: readonly OutboxEntry[], strict?: OutboxEntry) {
     const pending = new Map<string, Map<string, Row | null>>();
+    // Set when an applier reads a row the client may not hold: its kind isn't all on hand.
+    let missed = false;
     const read = (kind: string, id: string) => {
       const row = pending.get(kind)?.get(id);
-      return row === undefined ? store.synced(kind, id) : (row ?? undefined);
+      if (row !== undefined) return row ?? undefined;
+      const synced = store.synced(kind, id);
+      if (!synced && !store.complete(kind)) missed = true;
+      return synced;
     };
     for (const entry of entries) {
+      missed = false;
       const { scope, command } = entry;
       // One command's writes land together or not at all.
       const writes = new Map<string, Map<string, Row | null>>();
@@ -116,7 +136,9 @@ export function openCommands({
         applier(tx as never, structuredClone(command.args) as never);
       } catch (error) {
         // On a rebuild the server decides: a command that no longer applies shows nothing.
-        if (entry === strict) throw error;
+        // So does one that read a row the client doesn't hold: it still goes (docs/protocol.md,
+        // "Loading").
+        if (entry === strict && !missed) throw error;
         continue;
       }
       for (const [kind, rows] of writes) {
@@ -132,6 +154,7 @@ export function openCommands({
   const rebase = () => store.setPending(replay(live()));
 
   rebase(); // commands queued before a reload show again
+  store.onLoad(rebase); // a kind read from disk: its synced rows are what commands build on
   return {
     rebase,
     async run(scope, name, args, { base_versions } = {}) {

@@ -756,7 +756,11 @@ describe("partial sync", () => {
 
   it("answers 400 to a window the server does not offer", async () => {
     await expectError(await call("ann", "/pull?scope=a&windows=note.nope"), 400, "invalid_request");
-    await expectError(await call("ann", "/pull?scope=a&windows=task.short"), 400, "invalid_request");
+    await expectError(
+      await call("ann", "/pull?scope=a&windows=task.short"),
+      400,
+      "invalid_request",
+    );
     await expectError(await call("ann", "/pull?scope=a&windows=short"), 400, "invalid_request");
   });
 
@@ -766,7 +770,12 @@ describe("partial sync", () => {
     const page = await pull("ann", { scope: "a", since: 0, windows: "note.short" });
     expect(page.deleted).toEqual([]);
     await push("ann", "a", [cmd("notes.rename", { id, title: "still too long" })]);
-    const later = await pull("ann", { scope: "a", since: 1, epoch: page.epoch, windows: "note.short" });
+    const later = await pull("ann", {
+      scope: "a",
+      since: 1,
+      epoch: page.epoch,
+      windows: "note.short",
+    });
     expect(ids(later.deleted)).toEqual([id]);
   });
 
@@ -782,7 +791,10 @@ describe("partial sync", () => {
         { kind: "task", id: one },
       ],
     });
-    const body = valid("FetchResponse", await res.json()) as { rows: { id: string }[]; seq: number };
+    const body = valid("FetchResponse", await res.json()) as {
+      rows: { id: string }[];
+      seq: number;
+    };
     expect(ids(body.rows)).toEqual([one]);
     expect(body.seq).toBe(2);
   });

@@ -8,7 +8,7 @@ import type { Row, RowRef, Scope } from "@tideline/protocol";
 import { openCommands, type AnyApplier, type Collections, type Commands } from "./commands.ts";
 import { openOutbox, sendable, type Outbox, type OutboxEntry } from "./outbox.ts";
 import { openIndexedDbStorage, type Storage } from "./storage.ts";
-import { openLocalStore, type LocalStore } from "./store.ts";
+import { openLocalStore, type Key, type LocalStore } from "./store.ts";
 import {
   browserNetwork,
   openSync,
@@ -46,10 +46,13 @@ type Message =
   | { type: "outbox"; queue: readonly OutboxEntry[] }
   | { type: "ran"; ids: string[]; error?: string }
   | { type: "leader" }
+  | { type: "complete"; kinds: string[] }
+  | { type: "records" }
   | { type: "error"; error?: { message: string; status?: number; code?: string } }
   // follower → leader
   | { type: "run"; entries: OutboxEntry[] }
-  | { type: "sync" };
+  | { type: "sync" }
+  | { type: "want"; kind: string; key: Key };
 
 /** Opens the database `name` and syncs it from whichever of its tabs leads. */
 export async function openClient({
@@ -90,7 +93,7 @@ export async function openClient({
   // the other just wrote. shortcut: tabs on two app versions still clear each other's copy
   // and the leader writes deltas over the cleared store (D14); fix when versions must share a browser.
   const base = await locks.request(`tideline:${name}:open`, () =>
-    openLocalStore({ storage: gated, schemaHash }),
+    openLocalStore({ storage: gated, schemaHash, collections }),
   );
   let queue = await openOutbox(gated);
   toDisk = false;
@@ -116,13 +119,32 @@ export async function openClient({
     for (const id of ids) waiting.delete(id);
   };
 
+  // The leader tells followers what it writes and what it holds in full; a follower's reads
+  // of what nobody holds go to the leader, which fetches.
   const store: LocalStore = {
     ...base,
     write(change) {
       if (leading) post({ type: "rows", ...change });
       return base.write(change);
     },
+    setComplete(kinds) {
+      const list = [...kinds];
+      if (leading) post({ type: "complete", kinds: list });
+      base.setComplete(list);
+    },
+    async addRecords(kind, keys) {
+      const dropped = await base.addRecords(kind, keys);
+      if (leading) post({ type: "records" });
+      return dropped;
+    },
+    async clearRecords() {
+      await base.clearRecords();
+      if (leading) post({ type: "records" });
+    },
   };
+  base.onMissing((kind, key) => {
+    if (!leading) post({ type: "want", kind, key });
+  });
 
   // Kept here, not on `queue`: a takeover replaces `queue`, and sync's status must still hear.
   const listeners = new Set<() => void>();
@@ -219,6 +241,8 @@ export async function openClient({
     for (const message of data) {
       if (leading) {
         if (message.type === "sync") void syncNow().catch(() => {});
+        // Read here too: a key this tab doesn't hold either starts its fetch.
+        if (message.type === "want") store.collection(message.kind).read(message.key);
         if (message.type !== "run") continue;
         const have = new Set(queue.all().map((e) => e.command.id));
         const ids = message.entries.map((e) => e.command.id);
@@ -237,6 +261,9 @@ export async function openClient({
         continue;
       }
       if (message.type === "rows") void base.write({ put: message.put, delete: message.delete });
+      if (message.type === "complete") base.setComplete(message.kinds);
+      // The leader wrote its records (and any eviction) to disk.
+      if (message.type === "records") void base.reload();
       if (message.type === "outbox") {
         // Keep this tab's own commands the leader hasn't taken yet.
         const ids = new Set(message.queue.map((e) => e.command.id));
@@ -281,6 +308,7 @@ export async function openClient({
     loop = openSync({
       url,
       scopes,
+      collections,
       headers,
       storage: gated,
       store,

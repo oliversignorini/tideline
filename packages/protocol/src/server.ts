@@ -7,6 +7,8 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import type {
   Command,
   ErrorCode,
+  FetchRequest,
+  FetchResponse,
   PullQuery,
   PullResponse,
   PushRequest,
@@ -61,6 +63,11 @@ export interface ReferenceServerOptions {
    * Leave it out and every reader of a scope sees every row.
    */
   canSee?(user: string, scope: Scope, row: Row): boolean;
+  /**
+   * The windows a client may hold a kind by (docs/protocol.md, "Partial pull"), by kind then
+   * name: whether a row the caller may see is in the window now.
+   */
+  windows?: Record<string, Record<string, (user: string, row: Row) => boolean>>;
   commands: Record<string, CommandHandler>;
 }
 
@@ -114,13 +121,19 @@ ajv.addSchema(schema);
 const validator = (def: string) => ajv.getSchema(`${schema.$id}#/$defs/${def}`)!;
 const isPullQuery = validator("PullQuery");
 const isPushRequest = validator("PushRequest");
+const isFetchRequest = validator("FetchRequest");
 const isScope = validator("Scope");
 
 /** A pull's query string as a `PullQuery`, `limit` capped; null when malformed. Adapters share it. */
 export function parsePullQuery(params: URLSearchParams): PullQuery | null {
   const q: Record<string, unknown> = {};
   for (const [k, v] of params)
-    q[k] = (k === "since" || k === "limit") && /^\d+$/.test(v) ? Number(v) : v;
+    q[k] =
+      (k === "since" || k === "limit") && /^\d+$/.test(v)
+        ? Number(v)
+        : k === "kinds" || k === "windows"
+          ? v.split(",").filter(Boolean)
+          : v;
   if (typeof q.limit === "number") q.limit = Math.min(q.limit, MAX_PULL_LIMIT);
   return isPullQuery(q) ? (q as unknown as PullQuery) : null;
 }
@@ -151,6 +164,19 @@ export async function parsePush(req: Request): Promise<PushRequest | Response> {
   return isPushRequest(body)
     ? (body as PushRequest)
     : fail(400, "invalid_request", "Malformed push body.");
+}
+
+/** A fetch's body as a `FetchRequest`, or the `400` to send. Adapters share it. */
+export async function parseFetch(req: Request): Promise<FetchRequest | Response> {
+  const invalid = () => fail(400, "invalid_request", "Malformed fetch body.");
+  const text = await readBody(req);
+  if (text === null) return invalid();
+  try {
+    const body: unknown = JSON.parse(text);
+    return isFetchRequest(body) ? (body as FetchRequest) : invalid();
+  } catch {
+    return invalid();
+  }
 }
 
 /** How much of a too-large body is read and dropped before its connection is given up on. */
@@ -234,8 +260,22 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     const named = new Map<string, boolean>();
     // Rows the caller could have held: those logged at or before `since`. Nothing on a bootstrap.
     const before = new Set(s.log.slice(0, since).map((e) => key(e.kind, e.id)));
+    // A partial pull: kinds held whole, and each windowed kind's windows.
+    const partial = q.kinds !== undefined || q.windows !== undefined;
+    const whole = new Set(q.kinds);
+    const windowed = new Map<string, string[]>();
+    for (const w of q.windows ?? []) {
+      const [kind, name] = w.split(".") as [string, string];
+      windowed.set(kind, [...(windowed.get(kind) ?? []), name]);
+    }
+    const asked = (kind: string) => !partial || whole.has(kind) || windowed.has(kind);
+    const inPart = (row: Row) =>
+      !partial ||
+      whole.has(row.kind) ||
+      (windowed.get(row.kind) ?? []).some((name) => options.windows![row.kind]![name]!(user, row));
     for (const e of page) {
       if (e.for !== undefined && e.for !== user) continue;
+      if (!asked(e.kind)) continue;
       const k = key(e.kind, e.id);
       named.set(k, named.get(k) || (e.for === user && before.has(k)));
     }
@@ -245,11 +285,46 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       const row = s.rows.get(k)!;
       const { kind, id, version, data } = row;
       const visible = sees(user, q.scope, row);
-      if (data && visible) rows.push({ kind, id, version, data });
+      if (data && visible) {
+        if (inPart({ kind, id, version, data })) rows.push({ kind, id, version, data });
+        // Out of every window it was asked by: a tombstone, if the caller could hold it.
+        else if (before.has(k)) deleted.push({ kind, id, version });
+      }
       // A row this caller can't see is only ever a tombstone when they could have held it.
       else if (visible || addressed) deleted.push({ kind, id, version });
     }
     return { scope: q.scope, seq, epoch: s.epoch, has_more: seq < last, reset, rows, deleted };
+  }
+
+  /** A window the pull names that the host does not offer. */
+  const unknownWindow = (q: PullQuery) =>
+    (q.windows ?? []).some((w) => {
+      const [kind, name] = w.split(".") as [string, string];
+      return (
+        !Object.hasOwn(options.windows ?? {}, kind) || !Object.hasOwn(options.windows![kind]!, name)
+      );
+    });
+
+  function fetchRows(user: string, { scope, keys }: FetchRequest): FetchResponse {
+    const s = state(scope);
+    const found = new Map<string, Row>();
+    const take = (row: StoredRow | undefined) => {
+      if (row?.data && sees(user, scope, row))
+        found.set(key(row.kind, row.id), {
+          kind: row.kind,
+          id: row.id,
+          version: row.version,
+          data: row.data,
+        });
+    };
+    for (const k of keys) {
+      if ("id" in k) take(s.rows.get(key(k.kind, k.id)));
+      // shortcut: scans every row per field key; a real adapter asks an index.
+      else
+        for (const row of s.rows.values())
+          if (row.kind === k.kind && row.data?.[k.field] === k.value) take(row);
+    }
+    return { scope, seq: s.log.length, epoch: s.epoch, rows: [...found.values()] };
   }
 
   function execute(user: string, scope: Scope, c: Command): Receipt {
@@ -395,7 +470,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
   async function route(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const path = `${req.method} ${url.pathname}`;
-    if (!["GET /pull", "POST /push", "GET /stream"].includes(path))
+    if (!["GET /pull", "POST /push", "GET /stream", "POST /fetch"].includes(path))
       return new Response(null, { status: 404 });
     const user = options.authenticate(req);
     if (user === null) return fail(401, "unauthenticated", "Sign in first.");
@@ -404,9 +479,16 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
 
     if (path === "GET /pull") {
       const query = parsePullQuery(url.searchParams);
-      if (!query) return invalid("pull query");
+      if (!query || unknownWindow(query)) return invalid("pull query");
       if (!options.canRead(user, query.scope)) return forbidden();
       return Response.json(pull(user, query));
+    }
+
+    if (path === "POST /fetch") {
+      const request = await parseFetch(req);
+      if (request instanceof Response) return request;
+      if (!options.canRead(user, request.scope)) return forbidden();
+      return Response.json(fetchRows(user, request));
     }
 
     if (path === "POST /push") {

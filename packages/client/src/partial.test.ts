@@ -111,13 +111,18 @@ async function open({
   return { server, name, store, outbox, commands, sync, requests, reads: disk.reads };
 }
 
+// Fetch keys are UUIDs.
+const [N1, N2, N3, T1] = [1, 2, 3, 4].map(
+  (n) => `0193a5e2-0000-7000-8000-${String(n).padStart(12, "0")}`,
+) as [string, string, string, string];
+
 const titles = (rows: readonly Row[]) => rows.map((r) => r.data.title).sort();
 
 describe("held on disk, not in memory", () => {
   it("reads a kind from disk the first time it is read, and not the other kinds", async () => {
     const server = twoKinds();
-    await elsewhere(server, "notes.create", { id: "n1", title: "note" });
-    await elsewhere(server, "tasks.create", { id: "t1", title: "task" });
+    await elsewhere(server, "notes.create", { id: N1, title: "note" });
+    await elsewhere(server, "tasks.create", { id: T1, title: "task" });
     const collections = { note: collection(), task: collection() };
     const first = await open({ server, collections });
     await first.sync.sync();
@@ -139,8 +144,8 @@ describe("held on disk, not in memory", () => {
 describe("bootstrap in order", () => {
   it("reads the first group while a later group is still arriving", async () => {
     const server = twoKinds();
-    await elsewhere(server, "notes.create", { id: "n1", title: "note" });
-    await elsewhere(server, "tasks.create", { id: "t1", title: "task" });
+    await elsewhere(server, "notes.create", { id: N1, title: "note" });
+    await elsewhere(server, "tasks.create", { id: T1, title: "task" });
     let release!: () => void;
     const until = new Promise<void>((r) => (release = r));
     const c = await open({
@@ -171,8 +176,8 @@ describe("bootstrap in order", () => {
 describe("a windowed kind", () => {
   it("holds only the rows in its window and stays current as rows enter and leave it", async () => {
     const server = createDemoServer();
-    await elsewhere(server, "notes.create", { id: "n1", title: "open" });
-    await elsewhere(server, "notes.create", { id: "n2", title: "done", done: true });
+    await elsewhere(server, "notes.create", { id: N1, title: "open" });
+    await elsewhere(server, "notes.create", { id: N2, title: "done", done: true });
     const c = await open({
       server,
       collections: { note: collection({ mode: "windowed", windows: ["open"] }) },
@@ -180,11 +185,11 @@ describe("a windowed kind", () => {
     await c.sync.sync();
     const notes = c.store.collection("note");
     expect(c.requests[0]).toMatch(/windows=note\.open/);
+    await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
     expect(titles(notes.read().rows)).toEqual(["open"]);
-    expect(notes.read().loaded).toBe(true);
 
-    await elsewhere(server, "notes.set_done", { id: "n1", done: true });
-    await elsewhere(server, "notes.set_done", { id: "n2", done: false });
+    await elsewhere(server, "notes.set_done", { id: N1, done: true });
+    await elsewhere(server, "notes.set_done", { id: N2, done: false });
     await c.sync.sync();
     expect(titles(notes.read().rows)).toEqual(["done"]);
   });
@@ -193,21 +198,22 @@ describe("a windowed kind", () => {
 describe("an on-demand kind", () => {
   it("downloads nothing until read by key, then fetches it and keeps it current", async () => {
     const server = createDemoServer();
-    await elsewhere(server, "notes.create", { id: "n1", title: "wanted" });
-    await elsewhere(server, "notes.create", { id: "n2", title: "unwanted" });
+    await elsewhere(server, "notes.create", { id: N1, title: "wanted" });
+    await elsewhere(server, "notes.create", { id: N2, title: "unwanted" });
     const c = await open({ server, collections: { note: collection({ mode: "on_demand" }) } });
     await c.sync.sync();
-    expect(c.requests).toEqual(["GET /pull?scope=a&kinds="]);
+    expect(c.requests[0]).toBe("GET /pull?scope=a&kinds=");
+    expect(c.requests.some((r) => /kinds=note/.test(r))).toBe(false);
     const notes = c.store.collection("note");
     expect(notes.read().rows).toEqual([]);
 
-    expect(notes.read({ id: "n1" }).loaded).toBe(false);
-    await vi.waitFor(() => expect(notes.read({ id: "n1" }).loaded).toBe(true));
-    expect(titles(notes.read({ id: "n1" }).rows)).toEqual(["wanted"]);
+    expect(notes.read({ id: N1 }).loaded).toBe(false);
+    await vi.waitFor(() => expect(notes.read({ id: N1 }).loaded).toBe(true));
+    expect(titles(notes.read({ id: N1 }).rows)).toEqual(["wanted"]);
     expect(c.requests.filter((r) => r.startsWith("POST /fetch"))).toHaveLength(1);
 
-    await elsewhere(server, "notes.rename", { id: "n1", title: "renamed" });
-    await elsewhere(server, "notes.rename", { id: "n2", title: "still unwanted" });
+    await elsewhere(server, "notes.rename", { id: N1, title: "renamed" });
+    await elsewhere(server, "notes.rename", { id: N2, title: "still unwanted" });
     await c.sync.sync();
     expect(c.requests.at(-1)).toMatch(/kinds=note/);
     expect(titles(notes.read().rows)).toEqual(["renamed"]); // n2 is not held
@@ -215,26 +221,26 @@ describe("an on-demand kind", () => {
 
   it("keeps a set by key current as rows join it", async () => {
     const server = createDemoServer();
-    await elsewhere(server, "notes.create", { id: "n1", title: "rope" });
+    await elsewhere(server, "notes.create", { id: N1, title: "rope" });
     const c = await open({ server, collections: { note: collection({ mode: "on_demand" }) } });
     await c.sync.sync();
     const notes = c.store.collection("note");
     const key = { field: "title", value: "rope" };
     notes.read(key);
     await vi.waitFor(() => expect(notes.read(key).loaded).toBe(true));
-    await elsewhere(server, "notes.create", { id: "n2", title: "rope" });
+    await elsewhere(server, "notes.create", { id: N2, title: "rope" });
     await c.sync.sync();
     expect(
       notes
         .read(key)
         .rows.map((r) => r.id)
         .sort(),
-    ).toEqual(["n1", "n2"]);
+    ).toEqual([N1, N2]);
   });
 
   it("records a complete set on disk: after a reload a repeat read sends no request", async () => {
     const server = createDemoServer();
-    await elsewhere(server, "notes.create", { id: "n1", title: "rope" });
+    await elsewhere(server, "notes.create", { id: N1, title: "rope" });
     const collections = { note: collection({ mode: "on_demand" }) };
     const first = await open({ server, collections });
     const key = { field: "title", value: "nothing has this title" };
@@ -254,36 +260,37 @@ describe("an on-demand kind", () => {
 
   it("keeps the device copy bounded, dropping the sets fetched longest ago", async () => {
     const server = createDemoServer();
-    for (const id of ["n1", "n2", "n3"]) await elsewhere(server, "notes.create", { id, title: id });
+    for (const id of [N1, N2, N3]) await elsewhere(server, "notes.create", { id, title: id });
     const c = await open({
       server,
       collections: { note: collection({ mode: "on_demand", max: 2 }) },
     });
     const notes = c.store.collection("note");
-    for (const id of ["n1", "n2", "n3"]) {
+    for (const id of [N1, N2, N3]) {
       notes.read({ id });
       await vi.waitFor(() => expect(notes.read({ id }).loaded).toBe(true));
     }
+
     expect(
       notes
         .read()
         .rows.map((r) => r.id)
         .sort(),
-    ).toEqual(["n2", "n3"]);
-    expect(notes.read({ id: "n1" }).loaded).toBe(false);
+    ).toEqual([N2, N3]);
+    expect(notes.read({ id: N1 }).loaded).toBe(false);
   });
 
   it("still runs a command on a row it does not hold", async () => {
     const server = createDemoServer();
-    await elsewhere(server, "notes.create", { id: "n1", title: "far away" });
+    await elsewhere(server, "notes.create", { id: N1, title: "far away" });
     const c = await open({ server, collections: { note: collection({ mode: "on_demand" }) } });
     await c.sync.sync();
-    await c.commands.run("a", "notes.rename", { id: "n1", title: "renamed from afar" });
+    await c.commands.run("a", "notes.rename", { id: N1, title: "renamed from afar" });
     await c.sync.sync();
     expect(c.outbox.all()).toEqual([]);
     const notes = c.store.collection("note");
-    notes.read({ id: "n1" });
-    await vi.waitFor(() => expect(notes.read({ id: "n1" }).loaded).toBe(true));
-    expect(titles(notes.read({ id: "n1" }).rows)).toEqual(["renamed from afar"]);
+    notes.read({ id: N1 });
+    await vi.waitFor(() => expect(notes.read({ id: N1 }).loaded).toBe(true));
+    expect(titles(notes.read({ id: N1 }).rows)).toEqual(["renamed from afar"]);
   });
 });

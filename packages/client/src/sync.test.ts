@@ -9,11 +9,18 @@ import {
   openCommands,
   openIndexedDbStorage,
   openLocalStore,
+  type LocalStore,
   openOutbox,
   openSync,
   type Network,
 } from "./index";
 import { retryDelay } from "./sync";
+
+/** Waits until each kind is read from disk: the store reads a kind on first use. */
+const loaded = (store: LocalStore, ...kinds: string[]) =>
+  Promise.all(
+    kinds.map((kind) => vi.waitFor(() => expect(store.collection(kind).read().loaded).toBe(true))),
+  );
 
 let dbCount = 0;
 const freshName = () => `tideline-sync-${++dbCount}`;
@@ -158,6 +165,7 @@ async function open({
 } = {}) {
   const storage = await openIndexedDbStorage(name);
   const store = await openLocalStore({ storage, schemaHash: "h1" });
+  await loaded(store, "note");
   const outbox = await openOutbox(storage);
   const commands = openCommands({ store, outbox, appliers });
   const w = wire(server, net, stream);
@@ -450,6 +458,7 @@ describe("sync loop", () => {
     w.failWith(Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 }));
     net.set(true, { quiet: true });
     await expect(sync.sync()).rejects.toMatchObject({ code: "internal_error" });
+    await loaded(store, "note");
     expect(
       store
         .collection("note")

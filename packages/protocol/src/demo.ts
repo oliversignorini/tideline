@@ -31,8 +31,15 @@ export const notesCommands: Record<string, CommandHandler> = {
     tx.put("note", id(args), {
       title: title(args),
       ...(args.private === true && { private_to: tx.user }),
+      ...(args.done === true && { done: true }),
     });
     return { id: args.id as string };
+  },
+  "notes.set_done": (tx, args) => {
+    if (typeof args.done !== "boolean") throw new CommandError("invalid_args", "Needs done.");
+    const note = tx.get("note", id(args));
+    if (!note) throw new CommandError("not_found", "No such note.");
+    tx.put("note", args.id as string, { ...note.data, done: args.done });
   },
   "notes.hide": (tx, args) => {
     const note = tx.get("note", id(args));
@@ -84,6 +91,8 @@ export const createDemoServer = (overrides: Partial<ReferenceServerOptions> = {}
     canRead: allows(READS),
     canWrite: allows(WRITES),
     canSee,
+    // The one window the partial checks need: notes not done.
+    windows: { note: { open: (_user, row) => row.data.done !== true } },
     commands: notesCommands,
     ...overrides,
   });

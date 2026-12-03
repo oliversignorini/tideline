@@ -82,8 +82,7 @@ export interface PushResponse {
 
 /** One key of a fetch: a row by id, or every row of a kind whose `data[field]` is `value`. */
 export type FetchKey =
-  | { kind: string; id: Uuid }
-  | { kind: string; field: string; value: string | number | boolean };
+  { kind: string; id: Uuid } | { kind: string; field: string; value: string | number | boolean };
 
 /** `POST {base}/fetch`: rows of a kind held on demand. */
 export interface FetchRequest {

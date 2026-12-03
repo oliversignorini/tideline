@@ -3,9 +3,11 @@
 // network comes back, when a command is queued (D1), on `sync()`, on a stream event past its
 // place, and again with backoff after a failure.
 import {
+  MAX_FETCH_KEYS,
   MAX_PUSH_BYTES,
   MAX_PUSH_COMMANDS,
   type ErrorResponse,
+  type FetchResponse,
   type PullResponse,
   type PushResponse,
   type RowRef,
@@ -13,10 +15,10 @@ import {
   type StreamEvent,
 } from "@tideline/protocol";
 
-import type { Commands } from "./commands.ts";
+import type { Collections, Commands } from "./commands.ts";
 import { acknowledge, applyReceipts, markSent, reject, sendable, type Outbox } from "./outbox.ts";
 import type { Storage } from "./storage.ts";
-import type { LocalStore } from "./store.ts";
+import type { Key, LocalStore } from "./store.ts";
 
 export interface Network {
   online(): boolean;
@@ -66,12 +68,23 @@ export interface Sync {
   close(): void;
 }
 
-/** Where a scope is: send `seq` and `epoch` back. `rows` are the rows it holds, so a reset
- * or a 403 can drop them. */
-interface Cursor {
+/**
+ * One run of pulls: `tokens` are what it asks for (`note`: the kind; `task.open`: a window),
+ * null for the whole scope. `done` once it has caught up, its first bootstrap over.
+ */
+interface Stream {
+  tokens: string[] | null;
   seq: number;
-  epoch: string;
+  done: boolean;
+}
+
+/** Where a scope is: each stream's `seq`, and the `epoch` to send back. `rows` are the rows it
+ * holds, so a reset or a 403 can drop them. A bootstrap group pulls as a stream of its own
+ * until it catches up, then joins the others (docs/protocol.md, "Loading"). */
+interface Cursor {
+  epoch?: string;
   rows: RowRef[];
+  streams: Stream[];
 }
 
 const BY_STATUS: Record<number, string> = {
@@ -154,6 +167,7 @@ export async function openSync({
   fetch = (input, init) => globalThis.fetch(input, init),
   network = browserNetwork,
   live = true,
+  collections,
 }: {
   /** The base URL the adapter's three routes sit under. */
   url: string;
@@ -168,15 +182,83 @@ export async function openSync({
   network?: Network;
   /** Listen for other clients' changes: the stream, or polling while it is down. Default true. */
   live?: boolean;
+  /** How each kind loads (docs/protocol.md, "Partial pull"). Without it, the whole scope. */
+  collections?: Collections;
 }): Promise<Sync> {
   const base = url.replace(/\/$/, "");
   const scopes = new Set(scopeList);
-  const cursors = new Map<Scope, Cursor>();
-  for (const scope of scopes) {
-    const cursor = await storage.get<Cursor>("meta", cursorKey(scope));
-    if (cursor) cursors.set(scope, cursor);
+
+  // What to ask for: bootstrap groups of tokens, in priority order, and the on-demand kinds.
+  const onDemand = new Set<string>();
+  const byPriority = new Map<number, string[]>();
+  for (const [kind, { load = {} }] of Object.entries(collections ?? {})) {
+    if (load.mode === "on_demand") {
+      onDemand.add(kind);
+      continue;
+    }
+    const tokens = load.mode === "windowed" ? load.windows.map((w) => `${kind}.${w}`) : [kind];
+    const priority = load.priority ?? 0;
+    byPriority.set(priority, [...(byPriority.get(priority) ?? []), ...tokens]);
+  }
+  const groups = [...byPriority].sort(([a], [b]) => a - b).map(([, tokens]) => tokens);
+  // A whole pull, as before partial sync, unless some kind needs less.
+  const whole =
+    onDemand.size === 0 && groups.length <= 1 && groups.flat().every((t) => !t.includes("."));
+
+  /** The streams a scope needs: kept where it has them, a new one per group it lacks. */
+  function plan(streams: Stream[]): Stream[] {
+    if (whole)
+      return streams.length === 1 && streams[0]!.tokens === null
+        ? streams
+        : [{ tokens: null, seq: 0, done: false }];
+    // shortcut: a kind no longer asked for keeps its rows until the schema hash changes (D14).
+    const wanted = new Set([...groups.flat(), ...onDemand]);
+    const kept = streams
+      .filter((s) => s.tokens !== null)
+      .map((s) => ({ ...s, tokens: s.tokens!.filter((t) => wanted.has(t)) }))
+      .filter((s) => s.tokens.length || s === streams[0]);
+    const have = new Set(kept.flatMap((s) => s.tokens));
+    for (const group of groups) {
+      const missing = group.filter((t) => !have.has(t));
+      if (missing.length) kept.push({ tokens: missing, seq: 0, done: false });
+    }
+    // Every kind on demand: one stream of nothing yet, to follow the log.
+    return kept.length ? kept : [{ tokens: [], seq: 0, done: false }];
   }
 
+  const cursors = new Map<Scope, Cursor>();
+  for (const scope of scopes) {
+    const stored = await storage.get<Cursor & { seq?: number }>("meta", cursorKey(scope));
+    // A cursor from before partial sync: one whole stream.
+    const streams =
+      stored?.streams ?? (stored ? [{ tokens: null, seq: stored.seq ?? 0, done: true }] : []);
+    cursors.set(scope, { epoch: stored?.epoch, rows: stored?.rows ?? [], streams: plan(streams) });
+  }
+  const lowest = (cursor: Cursor) => Math.min(...cursor.streams.map((s) => s.seq));
+  const saveCursor = (scope: Scope, cursor: Cursor) => {
+    cursors.set(scope, cursor);
+    return storage.write([{ type: "put", store: "meta", key: cursorKey(scope), value: cursor }]);
+  };
+
+  /** Tells the store which kinds have bootstrapped in every scope. */
+  function updateComplete() {
+    if (!collections) return;
+    const kinds = Object.keys(collections).filter((kind) => {
+      if (onDemand.has(kind)) return false;
+      return [...scopes].every((scope) =>
+        cursors
+          .get(scope)!
+          .streams.some(
+            (s) => s.done && (s.tokens === null || s.tokens.some((t) => t.split(".")[0] === kind)),
+          ),
+      );
+    });
+    store.setComplete(kinds);
+  }
+  updateComplete();
+
+  // On-demand keys a read asked for, by kind and key; fetched after the round's pulls.
+  const wanted = new Map<string, { kind: string; key: Key }>();
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let res: Response;
     try {
@@ -242,38 +324,170 @@ export async function openSync({
     }
   }
 
-  async function pull(scope: Scope) {
-    while (!closed) {
-      const cursor = cursors.get(scope);
-      const query = new URLSearchParams({ scope });
-      if (cursor) {
-        query.set("since", String(cursor.seq));
-        query.set("epoch", cursor.epoch);
-      }
-      const page = await request<PullResponse>(`/pull?${query}`);
-
-      // On a reset the rows held before go, except those this page brings back.
-      const held = new Map(page.reset ? [] : (cursor?.rows ?? []).map((r) => [rowKey(r), r]));
-      const put = new Set(page.rows.map(rowKey));
-      const dropped = page.reset ? (cursor?.rows ?? []).filter((r) => !put.has(rowKey(r))) : [];
-      for (const { kind, id, version } of page.rows)
-        held.set(rowKey({ kind, id, version }), { kind, id, version });
-      for (const r of page.deleted) held.delete(rowKey(r));
-      // shortcut: the held list is rewritten on every page; key it per row if scopes grow past
-      // a few thousand rows.
-      const next: Cursor = { seq: page.seq, epoch: page.epoch, rows: [...held.values()] };
-
-      // Rows before the cursor: a crash between the two writes only pulls the page again.
-      // Server rows and the rebuilt view land in one tick, so nothing shows a command twice.
-      const wrote = store.write({ put: page.rows, delete: [...page.deleted, ...dropped] });
-      const acked = settle((q) => acknowledge(q, scope, page.reset ? Infinity : page.seq));
-      await Promise.all([wrote, acked]);
-      await storage.write([{ type: "put", store: "meta", key: cursorKey(scope), value: next }]);
-      cursors.set(scope, next);
-      if (!page.has_more) return;
-      if (!page.reset && page.seq <= (cursor?.seq ?? 0))
-        throw new SyncError(200, "internal_error", "Pull said has_more but did not advance.");
+  /** Pulls one stream once. A reset moves it to the front. */
+  async function pullPage(scope: Scope, index: number): Promise<{ more: boolean; reset: boolean }> {
+    const cursor = cursors.get(scope)!;
+    const stream = cursor.streams[index]!;
+    const query = new URLSearchParams({ scope });
+    // A stream not yet past its bootstrap's first page bootstraps; the rest send their place.
+    if (cursor.epoch !== undefined && (stream.done || stream.seq > 0)) {
+      query.set("since", String(stream.seq));
+      query.set("epoch", cursor.epoch);
     }
+    if (stream.tokens) {
+      query.set("kinds", stream.tokens.filter((t) => !t.includes(".")).join(","));
+      const windows = stream.tokens.filter((t) => t.includes("."));
+      if (windows.length) query.set("windows", windows.join(","));
+    }
+    const page = await request<PullResponse>(`/pull?${query}`);
+    // A bootstrap in a new epoch says the other streams are stale too.
+    const reset = page.reset || (cursor.epoch !== undefined && page.epoch !== cursor.epoch);
+
+    // On a reset the rows held before go, except those this page brings back.
+    const held = new Map(reset ? [] : cursor.rows.map((r) => [rowKey(r), r]));
+    // An on-demand kind keeps what it holds, what a set it fetched covers and what a pending
+    // command shows; the rest of its changes are dropped (docs/protocol.md, "Partial pull").
+    const adopted: RowRef[] = [];
+    const rows = page.rows.filter((row) => {
+      if (!onDemand.has(row.kind) || held.has(rowKey(row)) || store.covers(row)) return true;
+      if (!store.pending(row.kind, row.id)) return false;
+      adopted.push(row);
+      return true;
+    });
+    const put = new Set(rows.map(rowKey));
+    const dropped = reset ? cursor.rows.filter((r) => !put.has(rowKey(r))) : [];
+    for (const { kind, id, version } of rows)
+      held.set(rowKey({ kind, id, version }), { kind, id, version });
+    for (const r of page.deleted) held.delete(rowKey(r));
+
+    const moved: Stream = {
+      tokens: stream.tokens,
+      seq: page.seq,
+      done: stream.done || !page.has_more,
+    };
+    const streams = reset
+      ? // This stream goes on from here; every other part bootstraps again, and nothing on
+        // demand is held any more.
+        plan([{ ...moved, tokens: moved.tokens && moved.tokens.filter((t) => !onDemand.has(t)) }])
+      : cursor.streams.map((s, i) => (i === index ? moved : s));
+    // shortcut: the held list is rewritten on every page; key it per row if scopes grow past
+    // a few thousand rows.
+    const next: Cursor = { epoch: page.epoch, rows: [...held.values()], streams };
+
+    // Rows before the cursor: a crash between the two writes only pulls the page again.
+    // Server rows and the rebuilt view land in one tick, so nothing shows a command twice.
+    const wrote = store.write({ put: rows, delete: [...page.deleted, ...dropped] });
+    const acked = settle((q) => acknowledge(q, scope, reset ? Infinity : lowest(next)));
+    await Promise.all([wrote, acked, reset && store.clearRecords()]);
+    if (adopted.length)
+      await Promise.all(
+        [...new Set(adopted.map((r) => r.kind))].map((kind) =>
+          store.addRecords(
+            kind,
+            adopted.filter((r) => r.kind === kind).map(({ id }) => ({ id })),
+          ),
+        ),
+      );
+    await saveCursor(scope, next);
+    updateComplete();
+    if (!reset && page.has_more && page.seq <= stream.seq)
+      throw new SyncError(200, "internal_error", "Pull said has_more but did not advance.");
+    return { more: page.has_more, reset };
+  }
+
+  /** Pulls every stream until caught up, in order, then joins them into one. */
+  async function pull(scope: Scope) {
+    for (let index = 0; !closed && index < cursors.get(scope)!.streams.length;) {
+      const { more, reset } = await pullPage(scope, index);
+      // A reset puts this stream first; it goes on from there.
+      if (reset) index = more ? 0 : 1;
+      else if (!more) index++;
+    }
+    const cursor = cursors.get(scope)!;
+    if (closed || cursor.streams.length < 2 || !cursor.streams.every((s) => s.done)) return;
+    // Caught up together: one stream from the lowest place, which only sends some rows again.
+    const joined: Stream = {
+      tokens: cursor.streams.flatMap((s) => s.tokens ?? []),
+      seq: lowest(cursor),
+      done: true,
+    };
+    await saveCursor(scope, { ...cursor, streams: [joined] });
+  }
+
+  /** Fetches the keys reads asked for, in every scope, then records them as held in full. */
+  async function fetchWanted() {
+    const asked = [...wanted];
+    if (!asked.length) return;
+    for (const scope of [...scopes]) {
+      // Followed first: from here on every pull names these kinds, so what is fetched stays
+      // current (docs/protocol.md, "Fetch").
+      let cursor = cursors.get(scope)!;
+      const first = cursor.streams[0]!;
+      const follow = [...new Set(asked.map(([, w]) => w.kind))].filter(
+        (kind) => first.tokens && !first.tokens.includes(kind),
+      );
+      if (follow.length) {
+        const streams = [
+          { ...first, tokens: [...first.tokens!, ...follow] },
+          ...cursor.streams.slice(1),
+        ];
+        await saveCursor(scope, (cursor = { ...cursor, streams }));
+      }
+      try {
+        for (let i = 0; i < asked.length; i += MAX_FETCH_KEYS) {
+          const keys = asked
+            .slice(i, i + MAX_FETCH_KEYS)
+            .map(([, { kind, key }]) => ({ kind, ...key }));
+          const fetchOnce = () =>
+            request<FetchResponse>("/fetch", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ scope, keys }),
+            });
+          let got = await fetchOnce();
+          if (got.epoch !== cursors.get(scope)!.epoch) {
+            // Our copy is out of date: the pull resets it, then the fetch goes again.
+            await pull(scope);
+            got = await fetchOnce();
+            if (got.epoch !== cursors.get(scope)!.epoch)
+              throw new SyncError(200, "internal_error", "The epoch keeps moving.");
+          }
+          cursor = cursors.get(scope)!;
+          const held = new Map(cursor.rows.map((r) => [rowKey(r), r]));
+          // Rows that arrive both ways keep the higher version.
+          const fresh = got.rows.filter((r) => (held.get(rowKey(r))?.version ?? 0) < r.version);
+          for (const { kind, id, version } of fresh)
+            held.set(rowKey({ kind, id, version }), { kind, id, version });
+          await store.write({ put: fresh });
+          await saveCursor(scope, { ...cursor, rows: [...held.values()] });
+        }
+      } catch (error) {
+        const code = error instanceof SyncError ? error.code : undefined;
+        // Keys the server won't answer (a field it doesn't let callers ask by) are dropped,
+        // so they can't hold up the others; their reads stay not loaded.
+        if (code === "invalid_request") {
+          console.error(error);
+          for (const [k] of asked) wanted.delete(k);
+          return;
+        }
+        if (code !== "scope_forbidden") throw error;
+        await forbid(scope);
+      }
+    }
+    for (const kind of new Set(asked.map(([, w]) => w.kind))) {
+      const evicted = await store.addRecords(
+        kind,
+        asked.filter(([, w]) => w.kind === kind).map(([, w]) => w.key),
+      );
+      if (!evicted.length) continue;
+      const gone = new Set(evicted.map(rowKey));
+      for (const [scope, cursor] of cursors)
+        await saveCursor(scope, {
+          ...cursor,
+          rows: cursor.rows.filter((r) => !gone.has(rowKey(r))),
+        });
+    }
+    for (const [k] of asked) wanted.delete(k);
   }
 
   /** 403: the caller may no longer read the scope. Drop it, and say what did not sync. */
@@ -282,6 +496,8 @@ export async function openSync({
     await store.write({ delete: cursors.get(scope)?.rows ?? [] });
     cursors.delete(scope);
     await storage.write([{ type: "delete", store: "meta", key: cursorKey(scope) }]);
+    await store.clearRecords();
+    updateComplete();
     await settle((q) =>
       reject(
         q,
@@ -306,6 +522,7 @@ export async function openSync({
       }
     }
     const code = (e: unknown) => (e instanceof SyncError ? e.code : undefined);
+    if (!failures.length && !closed) await fetchWanted();
     if (failures.length)
       throw (
         failures.find((e) => code(e) === "unauthenticated") ??
@@ -407,7 +624,7 @@ export async function openSync({
   /** Gap detection: an event past this client's place, or in another epoch, means pull. */
   function poked({ scope, seq, epoch }: StreamEvent) {
     const cursor = cursors.get(scope);
-    if (scopes.has(scope) && (!cursor || cursor.epoch !== epoch || seq > cursor.seq)) kick();
+    if (scopes.has(scope) && (!cursor || cursor.epoch !== epoch || seq > lowest(cursor))) kick();
   }
 
   async function listen() {
@@ -452,6 +669,13 @@ export async function openSync({
       await running?.catch(() => {});
       if (!running && !timer) await sync();
     })().catch(() => {});
+  const unsubscribeMissing = store.onMissing((kind, key) => {
+    const k = `${kind} ${JSON.stringify(key)}`;
+    if (wanted.has(k) || !onDemand.has(kind)) return;
+    wanted.set(k, { kind, key });
+    kick();
+  });
+
   const unsubscribe = network.subscribe(() => {
     report();
     if (!network.online()) return;
@@ -487,6 +711,7 @@ export async function openSync({
       stopListening();
       unsubscribe();
       unsubscribeOutbox();
+      unsubscribeMissing();
     },
   };
 }

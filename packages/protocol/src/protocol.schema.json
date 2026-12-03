@@ -78,7 +78,9 @@
           "properties": {
             "kind": { "$ref": "#/$defs/Kind" },
             "field": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
-            "value": { "type": ["string", "number", "boolean"] }
+            "value": {
+              "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }]
+            }
           }
         }
       ]
