@@ -48,7 +48,13 @@ export async function serveNextDemo() {
     // next dev runs workers: stop the whole tree.
     if (next.pid && process.platform === "win32")
       spawnSync("taskkill", ["/PID", String(next.pid), "/T", "/F"]);
-    else if (next.pid) process.kill(-next.pid, "SIGKILL");
+    else if (next.pid)
+      // Already gone (ESRCH) is fine.
+      try {
+        process.kill(-next.pid, "SIGKILL");
+      } catch {
+        // ESRCH
+      }
     await pg.stop();
   };
   const url = `http://127.0.0.1:${port}/api/tideline`;

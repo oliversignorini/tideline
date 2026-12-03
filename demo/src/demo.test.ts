@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { backends, type Backend } from "./backends.ts";
 
-describe.each(Object.keys(backends))("on %s", (name) => {
+describe.each(Object.entries(backends))("on %s", (name, start) => {
   let backend: Backend;
   let vite: ViteDevServer;
   let browser: Browser;
@@ -18,7 +18,7 @@ describe.each(Object.keys(backends))("on %s", (name) => {
   beforeEach(() => void (pageErrors.length = 0));
 
   beforeAll(async () => {
-    backend = await backends[name]!();
+    backend = await start();
     process.env.TIDELINE_URL = backend.url;
     vite = await createServer({
       configFile: fileURLToPath(new URL("../vite.config.ts", import.meta.url)),
@@ -109,15 +109,20 @@ describe.each(Object.keys(backends))("on %s", (name) => {
     expect(pageErrors).toEqual([]);
   }, 60_000);
 
-  it("shows a command that fails to run, rather than dropping it silently", async () => {
-    const { page } = await openWindow();
-    // The disk refuses every write from here on: the run rejects.
-    await page.evaluate(() => {
-      IDBObjectStore.prototype.put = () => {
-        throw new DOMException("The disk is full.", "QuotaExceededError");
-      };
-    });
-    await add(page, "never saved");
-    await page.getByRole("alert").getByText("The disk is full.").waitFor();
-  }, 60_000);
+  // Client-only: the backend makes no difference, so once.
+  it.runIf(name === "reference")(
+    "shows a command that fails to run, rather than dropping it silently",
+    async () => {
+      const { page } = await openWindow();
+      // The disk refuses every write from here on: the run rejects.
+      await page.evaluate(() => {
+        IDBObjectStore.prototype.put = () => {
+          throw new DOMException("The disk is full.", "QuotaExceededError");
+        };
+      });
+      await add(page, "never saved");
+      await page.getByRole("alert").getByText("The disk is full.").waitFor();
+    },
+    60_000,
+  );
 });
