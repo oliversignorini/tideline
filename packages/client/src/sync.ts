@@ -13,10 +13,10 @@ import {
   type StreamEvent,
 } from "@tideline/protocol";
 
-import type { Commands } from "./commands";
-import { acknowledge, applyReceipts, markSent, reject, sendable, type Outbox } from "./outbox";
-import type { Storage } from "./storage";
-import type { LocalStore } from "./store";
+import type { Commands } from "./commands.ts";
+import { acknowledge, applyReceipts, markSent, reject, sendable, type Outbox } from "./outbox.ts";
+import type { Storage } from "./storage.ts";
+import type { LocalStore } from "./store.ts";
 
 export interface Network {
   online(): boolean;

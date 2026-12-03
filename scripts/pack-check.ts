@@ -2,7 +2,7 @@
 // scratch app outside the workspace (no workspace links, no transpilePackages) and proves each
 // public entry point imports and typechecks. Same for the Django wheel, in a fresh venv.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -26,7 +26,7 @@ const scratch = mkdtempSync(join(tmpdir(), "tideline-pack-check-"));
 const failures: string[] = [];
 const check = (ok: unknown, what: string) => ok || failures.push(what);
 
-function run(cmd: string, cwd: string, capture = false): string {
+function run(cmd: string, cwd: string, capture = false, allowFail = false): string {
   console.log(`$ ${cmd}`);
   // shell: pnpm, npm and uv are .cmd shims on Windows.
   const r = spawnSync(cmd, {
@@ -35,7 +35,7 @@ function run(cmd: string, cwd: string, capture = false): string {
     encoding: "utf8",
     stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
   });
-  if (r.status !== 0) throw new Error(`failed (exit ${r.status}): ${cmd}`);
+  if (r.status !== 0 && !allowFail) throw new Error(`failed (exit ${r.status}): ${cmd}`);
   return r.stdout ?? "";
 }
 const q = (path: string) => JSON.stringify(path);
@@ -103,8 +103,8 @@ writeFileSync(
       lib: ["ES2022", "DOM"],
       types: ["node"],
       noEmit: true,
-      allowImportingTsExtensions: true,
       // Our .d.ts files must be valid on their own: a broken import in them would otherwise be `any`.
+      // Third-party declarations (drizzle-orm's other dialects) have errors of their own: filtered below.
       skipLibCheck: false,
     },
     include: ["smoke.ts"],
@@ -131,7 +131,10 @@ for (const name of Object.keys(deps)) {
   check(!manifest.includes("workspace:"), `${name}: published manifest keeps a workspace: range`);
   check(!("private" in JSON.parse(manifest)), `${name}: published manifest is private`);
 }
-run("npx tsc -p .", app);
+const ours = run("npx tsc -p . --pretty false", app, true, true)
+  .split(/\r?\n/)
+  .filter((line) => /^(smoke\.ts|.*node_modules[\\/]@tideline[\\/])/.test(line));
+check(ours.length === 0, `typecheck:\n  ${ours.join("\n  ")}`);
 run("node smoke.ts", app);
 
 // 3. The Django wheel and sdist, then a fresh venv that installs the wheel and migrates.
@@ -193,4 +196,5 @@ if (failures.length) {
   console.error(`\npack:check failed:\n- ${failures.join("\n- ")}`);
   process.exit(1);
 }
-console.log(`\npack:check passed (scratch: ${scratch})`);
+rmSync(scratch, { recursive: true, force: true });
+console.log("\npack:check passed");

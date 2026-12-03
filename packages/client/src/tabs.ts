@@ -5,10 +5,10 @@
 // may have written what it never got to broadcast.
 import type { Row, RowRef, Scope } from "@tideline/protocol";
 
-import { openCommands, type AnyApplier, type Collections, type Commands } from "./commands";
-import { openOutbox, sendable, type Outbox, type OutboxEntry } from "./outbox";
-import { openIndexedDbStorage, type Storage } from "./storage";
-import { openLocalStore, type LocalStore } from "./store";
+import { openCommands, type AnyApplier, type Collections, type Commands } from "./commands.ts";
+import { openOutbox, sendable, type Outbox, type OutboxEntry } from "./outbox.ts";
+import { openIndexedDbStorage, type Storage } from "./storage.ts";
+import { openLocalStore, type LocalStore } from "./store.ts";
 import {
   browserNetwork,
   openSync,
@@ -17,7 +17,7 @@ import {
   type Network,
   type Sync,
   type SyncStatus,
-} from "./sync";
+} from "./sync.ts";
 
 export interface Client {
   /** The collection definitions it was opened with (D17). */
