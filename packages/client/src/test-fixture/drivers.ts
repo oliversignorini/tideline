@@ -31,15 +31,12 @@ function expoShaped(db: DatabaseSync): SqliteDatabase {
 export interface Driver {
   name: string;
   open(name: string): Promise<Storage>;
-  /** A value this driver can't store, so a write holding it fails. */
-  unstorable: unknown;
 }
 
 export const drivers: Driver[] = [
-  { name: "IndexedDB", open: openIndexedDbStorage, unstorable: () => 0 },
+  { name: "IndexedDB", open: openIndexedDbStorage },
   {
     name: "SQLite",
     open: (name) => openSqliteStorage(expoShaped(new DatabaseSync(join(dir, `${name}.db`)))),
-    unstorable: 1n, // values are stored as JSON, which has no BigInt
   },
 ];

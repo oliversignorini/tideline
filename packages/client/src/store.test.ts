@@ -108,8 +108,8 @@ describe.each(drivers)("local store on $name", (driver) => {
 
   it("rejects a failed disk write, writes none of it, and keeps memory ahead", async () => {
     const { storage, store } = await open(freshName());
-    // A value the driver can't store, so this put fails the whole write.
-    const bad = { kind: "note", id: "b", version: 1, data: { f: driver.unstorable } } as Row;
+    // A function can't be stored, so this put fails the whole write.
+    const bad = { kind: "note", id: "b", version: 1, data: { f: () => 0 } } as Row;
 
     await expect(
       storage.write([
@@ -122,6 +122,19 @@ describe.each(drivers)("local store on $name", (driver) => {
     await expect(store.write({ put: [note("a", "one"), bad] })).rejects.toThrow();
     expect(store.collection("note").get("a")).toEqual(note("a", "one"));
     expect(await storage.getAll("rows")).toEqual([]);
+    storage.close();
+  });
+
+  it("lands writes and reads issued together, each whole", async () => {
+    const { storage } = await open(freshName());
+    const put = (id: string) =>
+      ({ type: "put", store: "rows", key: `note/${id}`, value: note(id, id) }) as const;
+    const [, , read] = await Promise.all([
+      storage.write([put("a"), put("b")]),
+      storage.write([put("c"), { type: "delete", store: "rows", key: "note/a" }]),
+      storage.getAll("rows"),
+    ]);
+    expect(read).toEqual([note("b", "b"), note("c", "c")]);
     storage.close();
   });
 
