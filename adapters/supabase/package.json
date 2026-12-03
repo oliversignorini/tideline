@@ -1,0 +1,50 @@
+{
+  "name": "@tideline/supabase",
+  "version": "0.0.0",
+  "description": "Supabase server adapter for tideline: a change log by trigger, commands through the app's own API layer.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oliversignorini/tideline.git",
+    "directory": "adapters/supabase"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./tideline.sql": "./src/tideline.sql"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./tideline.sql": "./dist/tideline.sql"
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && cd src && node -e \"require('fs').copyFileSync('tideline.sql', '../dist/tideline.sql')\"",
+    "typecheck": "tsc",
+    "test": "vitest run --dir src"
+  },
+  "dependencies": {
+    "@tideline/protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "@supabase/supabase-js": "^2.120.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "@supabase/supabase-js": "2.120.0",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1"
+  }
+}

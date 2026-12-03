@@ -21,6 +21,8 @@ export interface ConformanceOptions {
   streamTimeoutMs?: number;
   /** Checks not to run, by name: for an adapter that does not implement them yet. Listed by the CLI. */
   skip?: string[];
+  /** The demo has `notes.rename_pair`: also run the checks for commands over several requests. */
+  severalRequests?: boolean;
 }
 
 /** The per-row visibility checks (#48), for an adapter that skips them until it has the hook. */
@@ -67,6 +69,7 @@ export async function runConformance(
     scopeB = "b",
     streamTimeoutMs = 5000,
     skip = [],
+    severalRequests = false,
   } = options;
   const base = baseUrl.replace(/\/$/, "");
 
@@ -526,6 +529,77 @@ export async function runConformance(
       },
     ],
   ];
+
+  // docs/protocol.md, "Commands over several requests": what an adapter whose command writes in
+  // several requests still guarantees. One that writes a command in one transaction passes too.
+  const pair = (ids: string[], title: string, base_versions?: RowRef[], stop = false): Command => ({
+    id: uuid(),
+    name: "notes.rename_pair",
+    args: { ids, title, ...(stop && { stop: true }) },
+    ...(base_versions && { base_versions }),
+  });
+  /** Two new notes at version 1, and the seq after them. */
+  const twoNotes = async () => {
+    const notes = [create("one"), create("two")];
+    const [, r] = await commit(scopeA, ...notes);
+    return { ids: notes.map(noteId), seq: r!.seq };
+  };
+  const v1 = (ids: string[]) => ids.map((id) => ({ kind: "note", id, version: 1 }));
+  if (severalRequests)
+    checks.push(
+      [
+        "several requests: own writes",
+        async () => {
+          const epoch = await epochOf(scopeA);
+          const { ids, seq } = await twoNotes();
+          // Its second write meets the first note moved, by this command only: no conflict.
+          await commit(scopeA, pair(ids, "both", v1(ids)));
+          const page = await a.pull(scopeA, { since: seq, epoch });
+          expect(
+            same(
+              page.rows.map((r) => [r.id, r.version, r.data.title]).sort(),
+              ids.map((id) => [id, 2, "both"]).sort(),
+            ),
+            "a command's own earlier write must not conflict with its later one",
+          );
+        },
+      ],
+      [
+        "several requests: moved base",
+        async () => {
+          const epoch = await epochOf(scopeA);
+          const { ids } = await twoNotes();
+          const [moved] = await commit(scopeA, rename(ids[1]!, "theirs"));
+          const [lost] = await a.push(scopeA, [pair(ids, "mine", v1(ids))]);
+          expect(lost?.status === "conflicted", `a moved base row must conflict: ${lost?.status}`);
+          const page = await a.pull(scopeA, { since: moved!.seq, epoch });
+          expect(page.rows.length === 0, "a command conflicted on its first write writes nothing");
+        },
+      ],
+      [
+        "several requests: stopped after a write",
+        async () => {
+          const epoch = await epochOf(scopeA);
+          const { ids: notes, seq } = await twoNotes();
+          const c = pair(notes, "half", undefined, true);
+          const [first] = await a.push(scopeA, [c]);
+          expect(
+            first?.status === "rejected" && first.code === "stopped",
+            `expected rejected stopped, got ${JSON.stringify(first)}`,
+          );
+          // Its first write may stay (several requests) or not (one transaction); never its second.
+          const after = await a.pull(scopeA, { since: seq, epoch });
+          expect(
+            !ids(after.rows).includes(notes[1]!),
+            "a stopped command's later write must not happen",
+          );
+          const [again] = await a.push(scopeA, [c]);
+          expect(same(again, first), "a resend must get its first receipt back, unchanged");
+          const quiet = await a.pull(scopeA, { since: after.seq, epoch });
+          expect(quiet.rows.length === 0, "a resend must not run it again");
+        },
+      ],
+    );
 
   const unknown = skip.filter((name) => !checks.some(([n]) => n === name));
   if (unknown.length) throw new Error(`no such checks to skip: ${unknown.join(", ")}`);

@@ -103,6 +103,34 @@ describe("conformance", () => {
     );
   });
 
+  it("runs the several-request checks when asked", async () => {
+    const fetch = fetcher(createDemoServer());
+    const results = await runConformance(BASE, { fetch, severalRequests: true });
+    expect(failed(results)).toEqual([]);
+    expect(results.map((r) => r.name).slice(-3)).toEqual([
+      "several requests: own writes",
+      "several requests: moved base",
+      "several requests: stopped after a write",
+    ]);
+  });
+
+  it("fails an adapter that runs a stopped command again on a resend", async () => {
+    // Forgets every rejected receipt, so a resend runs the command again.
+    const server = createDemoServer();
+    const forget = async (req: Request, res: Response) => {
+      if (!new URL(req.url).pathname.endsWith("/push") || res.status !== 200) return res;
+      const body = (await res.json()) as { results: { code?: string }[] };
+      for (const r of body.results)
+        if (r.code === "stopped") r.code = `stopped-${crypto.randomUUID()}`;
+      return Response.json(body);
+    };
+    const results = await runConformance(BASE, {
+      fetch: fetcher(server, forget),
+      severalRequests: true,
+    });
+    expect(failed(results)).toEqual(["several requests: stopped after a write"]);
+  });
+
   it("passes over a real port", async () => {
     const http = await createDemoServer().listen(0);
     try {

@@ -30,6 +30,10 @@ next-env.d.ts
 # Django demo project
 adapters/django/demo/*.sqlite3*
 
+# Supabase CLI state
+adapters/supabase/demo/supabase/.branches/
+adapters/supabase/demo/supabase/.temp/
+
 # PHP (the Laravel adapter's tools run in Docker; its vendor/ is a bind mount's leftover)
 vendor/
 .phpunit.cache/
