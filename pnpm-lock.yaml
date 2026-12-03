@@ -265,6 +265,12 @@ importers:
       '@supabase/supabase-js':
         specifier: 2.120.0
         version: 2.120.0
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
 
   adapters/supabase/demo:
     dependencies:

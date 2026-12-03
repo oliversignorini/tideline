@@ -3,7 +3,8 @@
 import { readFileSync } from "node:fs";
 
 import { PGlite, type Transaction } from "@electric-sql/pglite";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 const sql = readFileSync(new URL("./tideline.sql", import.meta.url), "utf8");
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, "0")}`;
@@ -288,5 +289,77 @@ describe("pull", () => {
       seq: 0,
       epoch: "empty",
     });
+  });
+});
+
+// Two connections at once, which PGlite can't give: a real Postgres server at
+// TIDELINE_TEST_POSTGRES_URL, where the test makes and drops its own database. Skipped when none answers.
+const PG_URL =
+  process.env.TIDELINE_TEST_POSTGRES_URL ?? "postgres://postgres@127.0.0.1:5432/postgres";
+const pgUp = await (async () => {
+  const c = new pg.Client({ connectionString: PG_URL, connectionTimeoutMillis: 1000 });
+  try {
+    await c.connect();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await c.end().catch(() => {});
+  }
+})();
+
+describe.skipIf(!pgUp)("commands on a real Postgres", () => {
+  const name = `tideline_test_${Date.now()}`;
+  const server = new pg.Client(PG_URL);
+  let writer: pg.Client;
+  let other: pg.Client;
+  beforeAll(async () => {
+    await server.connect();
+    await server.query(`create database ${name}`);
+    const url = new URL(PG_URL);
+    url.pathname = `/${name}`;
+    writer = new pg.Client(url.toString());
+    other = new pg.Client(url.toString());
+    await writer.connect();
+    await other.connect();
+    await writer.query(`
+      do $$ begin
+        if not exists (select from pg_roles where rolname = 'anon') then create role anon; end if;
+        if not exists (select from pg_roles where rolname = 'authenticated') then create role authenticated; end if;
+        if not exists (select from pg_roles where rolname = 'service_role') then create role service_role; end if;
+      end $$;`);
+    await writer.query(sql);
+    await writer.query(`
+      create table public.notes (id uuid primary key, scope text not null, title text);
+      create trigger tideline after insert or update or delete on public.notes
+        for each row execute function public.tideline_track('note', 'scope');`);
+  }, 30_000);
+  afterAll(async () => {
+    await writer?.end();
+    await other?.end();
+    await server.query(`drop database if exists ${name}`);
+    await server.end();
+  });
+
+  it("never releases a claim whose write commits while the release waits, so a resend replays", async () => {
+    const claimOn = async (n: number) =>
+      (
+        await other.query<{ v: { token?: string; receipt?: unknown } }>(
+          "select tideline_claim($1, 'a', '[]', '10 minutes') v",
+          [id(n)],
+        )
+      ).rows[0]!.v;
+    const { token } = await claimOn(1);
+    await writer.query("begin");
+    await writer.query("select set_config('request.headers', $1, true)", [
+      JSON.stringify({ "x-tideline-command": JSON.stringify({ id: id(1), token }) }),
+    ]);
+    await writer.query(`insert into notes values ('${id(1)}', 'a', 'one')`);
+    // The write is in, not committed: the release must wait for it, then see it.
+    const release = other.query("select tideline_release($1, $2) v", [id(1), token]);
+    await new Promise((r) => setTimeout(r, 300));
+    await writer.query("commit");
+    expect((await release).rows[0].v).toMatchObject({ status: "accepted", seq: 1 });
+    expect(await claimOn(1)).toEqual({ receipt: { id: id(1), status: "accepted", seq: 1 } });
   });
 });
