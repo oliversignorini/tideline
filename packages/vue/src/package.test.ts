@@ -1,8 +1,8 @@
 // The tarball an app installs from the registry (#77's conventions): built dist, no sources or tests.
 import { execFileSync, execSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test } from "vitest";
 
@@ -10,22 +10,19 @@ const pkgDir = join(import.meta.dirname, "..");
 
 test("packs the built dist with a publishable manifest", { timeout: 60_000 }, async () => {
   const dest = mkdtempSync(join(tmpdir(), "tideline-vue-pack-"));
-  const out = execSync(`pnpm pack --json --pack-destination "${dest}"`, {
-    cwd: pkgDir,
-    encoding: "utf8",
-  });
-  const packed = JSON.parse(out.slice(out.indexOf("{"))) as {
-    filename: string;
-    files: { path: string }[];
-  };
-  expect(packed.files.map((f) => f.path).sort()).toEqual([
-    "dist/index.d.ts",
-    "dist/index.js",
-    "package.json",
+  // no --json: an older pnpm on PATH (pnpm 9) lacks it for pack
+  execSync(`pnpm pack --pack-destination "${dest}"`, { cwd: pkgDir, stdio: "ignore" });
+  const [tarball] = readdirSync(dest);
+  // relative paths: GNU tar reads "C:" in a Windows path as a remote host
+  const tar = (...args: string[]) =>
+    execFileSync("tar", [...args, tarball!], { cwd: dest, encoding: "utf8" });
+  expect(tar("-tzf").trim().split(/\s+/).sort()).toEqual([
+    "package/dist/index.d.ts",
+    "package/dist/index.js",
+    "package/package.json",
   ]);
 
-  // relative paths: GNU tar reads "C:" in a Windows path as a remote host
-  execFileSync("tar", ["-xzf", basename(packed.filename), "package/package.json"], { cwd: dest });
+  tar("-xzf");
   const manifest = JSON.parse(readFileSync(join(dest, "package", "package.json"), "utf8"));
   expect(manifest.private).toBeUndefined();
   expect(manifest.exports).toEqual({
