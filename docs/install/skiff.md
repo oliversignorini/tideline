@@ -211,7 +211,7 @@ async function refuse<T>(run: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (error instanceof ApiError && error.status === 404)
       throw new CommandError('not_found', 'No such note.')
-    if (error instanceof ApiError && error.status < 500)
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500)
       throw new CommandError('invalid_args', error.message)
     throw error
   }
@@ -332,9 +332,11 @@ describe('notes sync', () => {
   it('a note created by a command comes back on pull', async () => {
     const { a, push, pull } = await setup()
     const id = randomUUID()
-    expect(await push(a.id, a.id, 'notes.create', { id, title: 'Synced', body: '' })).toMatchObject(
-      { status: 'accepted' }
-    )
+    // The browser's created_at only orders the pending row; the server keeps its own.
+    const created_at = '2000-01-01T00:00:00.000Z'
+    expect(
+      await push(a.id, a.id, 'notes.create', { id, title: 'Synced', body: '', created_at })
+    ).toMatchObject({ status: 'accepted' })
     const { rows } = await pull(a.id, a.id)
     expect(rows).toContainEqual(
       expect.objectContaining({
@@ -343,6 +345,7 @@ describe('notes sync', () => {
         data: expect.objectContaining({ title: 'Synced' }),
       })
     )
+    expect(rows.find((r: { id: string }) => r.id === id).data.created_at).not.toBe(created_at)
   })
 
   it('a note written outside sync (API, Server Action) syncs too, and so does its delete', async () => {

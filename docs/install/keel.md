@@ -408,11 +408,18 @@ def test_a_widget_pushed_comes_back_on_pull() -> None:
     org, owner = _org()
     client, scope, widget_id = _client(owner), str(org.id), str(uuid4())
     assert (
-        _push(client, scope, "widgets.create", {"id": widget_id, "name": "Synced"})["status"]
+        _push(
+            client,
+            scope,
+            "widgets.create",
+            # The browser's created_at only orders the pending row; the server keeps its own.
+            {"id": widget_id, "name": "Synced", "created_at": "2000-01-01T00:00:00Z"},
+        )["status"]
         == "accepted"
     )
     rows = _pull(client, scope)["rows"]
     assert [(r["id"], r["data"]["name"]) for r in rows] == [(widget_id, "Synced")]
+    assert not rows[0]["data"]["created_at"].startswith("2000")
 
     assert (
         _push(client, scope, "widgets.update", {"id": widget_id, "name": "Renamed"})["status"]
@@ -720,15 +727,22 @@ export function WidgetsSync({
    if (!currentOrg) return null;
 
 +  // Gone from the table at once; the server's answer follows in the
-+  // background. A rejection here means the delete was never queued.
-+  const deleteAll = (ids: string[]) => Promise.all(ids.map((id) => remove(currentOrg!.id, { id })));
++  // background. A rejection means the delete was never queued: say so.
++  const deleteAll = (ids: string[]) =>
++    Promise.all(ids.map((id) => remove(currentOrg!.id, { id }))).then(
++      () => true,
++      (e: unknown) => {
++        toast.error(e instanceof Error ? e.message : String(e));
++        return false;
++      },
++    );
 +
    async function onConfirmRowDelete() {
      if (!rowPendingDelete) return;
      const row = rowPendingDelete;
 -    await deleteWidget(currentOrg!.slug, row.id);
      setRowPendingDelete(null);
-+    await deleteAll([row.id]);
++    if (!(await deleteAll([row.id]))) return;
      toast.success(`${row.name} deleted`);
 -    await load(cursor);
    }
@@ -739,7 +753,7 @@ export function WidgetsSync({
 -    await Promise.all(ids.map((id) => deleteWidget(currentOrg!.slug, id)));
      setBulkPendingDelete(null);
      clearSelection();
-+    await deleteAll(ids);
++    if (!(await deleteAll(ids))) return;
      toast.success(`${ids.length} widget${ids.length === 1 ? "" : "s"} deleted`);
 -    await load(cursor);
    }
