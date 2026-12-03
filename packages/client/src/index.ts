@@ -1,5 +1,7 @@
 export { openIndexedDbStorage } from "./storage";
 export type { Storage, StorageOp, StoreName } from "./storage";
+export { openSqliteStorage } from "./sqlite";
+export type { SqliteDatabase } from "./sqlite";
 export { openLocalStore } from "./store";
 export type { Collection, LocalStore, Pending } from "./store";
 export { collection, openCommands } from "./commands";
