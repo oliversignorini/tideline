@@ -445,12 +445,13 @@ export async function openSync({
   }
 
   // A background sync (poll, stream poke, a queued command) waits for the round in flight and
-  // gives way to its failure backoff: `start()` clears `timer` for the round, so check after it.
+  // gives way to its failure backoff. A round begun since then covers it, so it never queues
+  // behind one through `next`: that would start as the round fails and skip the backoff.
   const kick = () =>
-    void (running ?? Promise.resolve())
-      .catch(() => {})
-      .then(() => (timer ? undefined : sync()))
-      .catch(() => {});
+    void (async () => {
+      await running?.catch(() => {});
+      if (!running && !timer) await sync();
+    })().catch(() => {});
   const unsubscribe = network.subscribe(() => {
     report();
     if (!network.online()) return;
