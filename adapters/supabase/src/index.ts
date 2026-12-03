@@ -132,12 +132,21 @@ export function createTideline<User>(options: TidelineOptions<User>) {
     return { scope, seq, epoch, has_more, reset, rows, deleted };
   }
 
-  /** The based-on rows' current versions when any moved, else null. */
-  async function conflicts(scope: Scope, refs: RowRef[]): Promise<RowRef[] | null> {
+  /** The based-on rows' current versions when any moved (other than by `command`, as the trigger counts it), else null. */
+  async function conflicts(
+    scope: Scope,
+    refs: RowRef[],
+    command: string | null = null,
+  ): Promise<RowRef[] | null> {
     if (!refs.length) return null;
-    const current = await rpc<RowRef[]>("tideline_versions", { p_scope: scope, p_refs: refs });
+    const current = await rpc<(RowRef & { mine: boolean })[]>("tideline_versions", {
+      p_scope: scope,
+      p_refs: refs,
+      p_command: command,
+    });
     const at = (r: RowRef) => current.find((c) => c.kind === r.kind && c.id === r.id);
-    return refs.every((r) => at(r)?.version === r.version) ? null : current;
+    const moved = refs.some((r) => at(r)?.version !== r.version && !at(r)?.mine);
+    return moved ? current.map(({ kind, id, version }) => ({ kind, id, version })) : null;
   }
   const conflicted = (c: Command, current: RowRef[]): Receipt => ({
     id: c.id,
@@ -169,8 +178,8 @@ export function createTideline<User>(options: TidelineOptions<User>) {
           code: e.code,
           ...(e.message && { message: e.message }),
         };
-      // The trigger refused a write: a base row moved after the first check.
-      const after = await conflicts(scope, refs);
+      // The trigger refused a write: a base row moved after the first check, by someone else.
+      const after = await conflicts(scope, refs, c.id);
       if (after) return conflicted(c, after);
       if (transient(e)) throw e;
       // A bug, not the command's fault: a 500 would have the client resend it forever.

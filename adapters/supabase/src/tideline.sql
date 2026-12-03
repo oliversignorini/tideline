@@ -300,18 +300,22 @@ as $$
   from public.tideline_receipts r where r.command_id = p_command
 $$;
 
-/** The current versions of these rows (`[{kind, id, version}]`), for those that have any. */
-create function public.tideline_versions(p_scope text, p_refs json)
+/**
+ * The current versions of these rows (`[{kind, id, version, mine}]`), for those that have any.
+ * `mine`: its last change was `p_command`'s own, which the trigger doesn't count as a conflict.
+ */
+create function public.tideline_versions(p_scope text, p_refs json, p_command uuid default null)
 returns json
 language sql
 stable
 security definer
 set search_path = ''
 as $$
-  select coalesce(json_agg(json_build_object('kind', b ->> 'kind', 'id', b ->> 'id', 'version', last.version)), '[]')
+  select coalesce(json_agg(json_build_object('kind', b ->> 'kind', 'id', b ->> 'id', 'version', last.version,
+      'mine', coalesce(last.command_id = p_command, false))), '[]')
   from json_array_elements(p_refs) b
   cross join lateral (
-    select e.version from public.tideline_changes e
+    select e.version, e.command_id from public.tideline_changes e
     where e.scope = p_scope and e.kind = b ->> 'kind' and e.object_id = (b ->> 'id')::uuid
     order by e.seq desc limit 1
   ) last
@@ -399,7 +403,7 @@ revoke execute on function
   public.tideline_finish_all(json),
   public.tideline_release_all(json),
   public.tideline_receipt(uuid, text),
-  public.tideline_versions(text, json),
+  public.tideline_versions(text, json, uuid),
   public.tideline_pull(text, bigint, text, integer),
   public.tideline_position(text),
   public.tideline_bump_epoch(text)
@@ -409,7 +413,7 @@ grant execute on function
   public.tideline_finish_all(json),
   public.tideline_release_all(json),
   public.tideline_receipt(uuid, text),
-  public.tideline_versions(text, json),
+  public.tideline_versions(text, json, uuid),
   public.tideline_pull(text, bigint, text, integer),
   public.tideline_position(text),
   public.tideline_bump_epoch(text)
