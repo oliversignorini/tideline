@@ -7,7 +7,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const repo = resolve(import.meta.dirname, "..");
-const PACKAGES = ["packages/protocol", "packages/client", "packages/react", "adapters/drizzle"];
+const PACKAGES = [
+  "packages/protocol",
+  "packages/client",
+  "packages/react",
+  "adapters/drizzle",
+  "adapters/supabase",
+];
 const ENTRIES = [
   "@tideline/protocol",
   "@tideline/protocol/server",
@@ -17,6 +23,7 @@ const ENTRIES = [
   "@tideline/react",
   "@tideline/drizzle",
   "@tideline/drizzle/schema",
+  "@tideline/supabase",
 ];
 // Allowed in a tarball besides dist: npm always adds these.
 const ALWAYS = /^(package\.json|README(\.md)?|LICENSE(\.md)?)$/i;
@@ -79,6 +86,7 @@ writeFileSync(
         react: devVersion("packages/react", "react"),
         "drizzle-orm": devVersion("adapters/drizzle", "drizzle-orm"),
         pg: devVersion("adapters/drizzle", "pg"),
+        "@supabase/supabase-js": devVersion("adapters/supabase", "@supabase/supabase-js"),
       },
       devDependencies: {
         typescript: devVersion(".", "typescript"),

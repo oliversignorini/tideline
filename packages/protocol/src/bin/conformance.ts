@@ -19,6 +19,7 @@ const results = await runConformance(base, {
   scopeA: env.TIDELINE_SCOPE_A,
   scopeB: env.TIDELINE_SCOPE_B,
   skip,
+  severalRequests: env.TIDELINE_SEVERAL_REQUESTS === "1",
 }).catch((e: Error) => {
   // The only throw: a skip name that isn't a check. Checks report their own failures.
   console.error(e.message);
