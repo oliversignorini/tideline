@@ -35,4 +35,6 @@ From the 2026-11-30 session with Ollie (Linear design video, sync engine researc
 - How apps install it: git dependency, a private registry, or copied in like the `@ollie` registry.
 - Which product pilots it and on which screen. sireline is the obvious one; its phone app already runs the same design on SQLite and could converge later.
 - Partial sync (#50): the size limit for a whole-scope bootstrap, and how rows enter and leave a window. Replaces D16's whole-scope bootstrap once settled.
+- Bootstrap cost (#52): one log entry per row, or a snapshot stamped with its `seq`, and how long tombstones are kept.
+- Per-kind schema hash (#53): replaces D14's whole-copy clear once settled.
 - Next + Neon live stream: Postgres LISTEN/NOTIFY against plain polling on serverless hosting.
