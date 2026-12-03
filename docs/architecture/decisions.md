@@ -32,7 +32,7 @@ From the 2026-11-30 session with Ollie (Linear design video, sync engine researc
 
 - Per-row visibility (#48): how a row leaves one caller's device when it stops being visible to them. Replaces D9's whole-scope reset for that case once settled.
 - The name `tideline` (Claude's pick).
-- How apps install it: git dependency, a private registry, or copied in like the `@ollie` registry.
+- How apps install it: git dependency, a private registry, or copied in like the `@ollie` registry. Until settled, the install guides (`docs/install/`) copy the sources in with `pnpm vendor`: pnpm refuses git subdependencies, and the packages' `workspace:` links don't resolve outside this repo.
 - Which product pilots it and on which screen. sireline is the obvious one; its phone app already runs the same design on SQLite and could converge later.
 - Partial sync (#50): the size limit for a whole-scope bootstrap, and how rows enter and leave a window. Replaces D16's whole-scope bootstrap once settled.
 - Next + Neon live stream: Postgres LISTEN/NOTIFY against plain polling on serverless hosting.
