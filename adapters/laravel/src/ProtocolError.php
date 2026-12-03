@@ -13,6 +13,9 @@ class ProtocolError extends Exception
         parent::__construct($message);
     }
 
+    /** Not logged: a refused request is the protocol working, not an error. */
+    public function report(): void {}
+
     public function render(): JsonResponse
     {
         return new JsonResponse(['error' => ['code' => $this->errorCode, 'message' => $this->getMessage()]], $this->status);

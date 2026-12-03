@@ -28,7 +28,8 @@ final class SyncController
 
     private const STREAM_POLL_SECONDS = 1;
 
-    private const HEARTBEAT_SECONDS = 15;
+    // Also how soon a closed stream is noticed: PHP only sees it on a write.
+    private const HEARTBEAT_SECONDS = 5;
 
     public function pull(Request $request): JsonResponse
     {
@@ -101,15 +102,15 @@ final class SyncController
      * moves, and a `: ping` when quiet. Ends when the client goes: PHP stops the script at the
      * first write that fails.
      *
-     * shortcut: reads every scope's position once a second, and holds a PHP worker for the
-     * stream's whole life (keel's footgun 1); serve it from its own worker pool, or move to
+     * shortcut: reads every scope's position once a second, and holds a PHP worker and a DB
+     * connection for the stream's whole life (keel's footgun 1); serve it from its own worker pool, or move to
      * Redis pub/sub under Octane, when many tabs stay open.
      */
     private static function events(array $scopes): void
     {
         set_time_limit(0);
-        while (ob_get_level() > 0) {
-            ob_end_flush();
+        // A buffer that can't be removed (zlib.output_compression) stays; flush() still sends.
+        while (ob_get_level() > 0 && @ob_end_flush()) {
         }
         $send = function (string $frame): void {
             echo $frame;
@@ -164,7 +165,8 @@ final class SyncController
             $commands[] = [
                 'id' => $command->id,
                 'name' => $command->name,
-                'args' => json_decode(json_encode($command->args), true),
+                // Nested objects stay stdClass, so `{}` goes back out as `{}`.
+                'args' => (array) $command->args,
                 'base_versions' => array_map(fn ($ref) => (array) $ref, $bases),
             ];
         }

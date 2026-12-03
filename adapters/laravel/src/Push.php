@@ -30,7 +30,8 @@ final class Push
 
     private function one(mixed $user, string $scope, array $command, bool $writable): array
     {
-        $receipts = fn () => DB::table('tideline_command_receipts')->where('id', $command['id']);
+        // The primary: a replica behind it would miss a receipt that just committed.
+        $receipts = fn () => DB::table('tideline_command_receipts')->useWritePdo()->where('id', $command['id']);
         $existing = $receipts()->first();
         if ($existing === null) {
             if (! $writable) {
@@ -126,7 +127,7 @@ final class Push
         $moved = false;
         $refs = [];
         foreach ($baseVersions as $ref) {
-            $version = $current[$ref['kind'].'/'.$ref['id']] ?? null;
+            $version = $current[$ref['kind'].'/'.strtolower($ref['id'])] ?? null;
             $moved = $moved || $version !== $ref['version'];
             if ($version !== null) {
                 $refs[] = ['kind' => $ref['kind'], 'id' => $ref['id'], 'version' => $version];

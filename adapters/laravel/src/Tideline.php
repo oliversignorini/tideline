@@ -14,8 +14,9 @@ use Tideline\Laravel\Http\SyncController;
  *   kind among `$ids`, each `['id' => …, 'version' => …, 'data' => […]]`. An id it leaves out
  *   was deleted.
  * - `Tideline::command($name, fn ($user, string $scope, array $args): ?array)`: the command
- *   registry. A handler writes through the host's services (each calling `recordChange`) and
- *   throws `CommandError` to refuse.
+ *   registry. `$args` is the JSON object as an array; objects nested in it stay `stdClass`.
+ *   A handler writes through the host's services (each calling `recordChange`) and throws
+ *   `CommandError` to refuse.
  * - Gates `tideline.read` and `tideline.write`, `fn ($user, string $scope): bool`: who may
  *   read a scope, and who may change it (asked once per push). Undefined, they deny.
  *
