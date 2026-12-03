@@ -1,7 +1,10 @@
 // The wire shapes of docs/protocol.md. Keep these, protocol.schema.json and the doc in step.
-import schema from "./protocol.schema.json" with { type: "json" };
+import schemaJson from "./protocol.schema.json" with { type: "json" };
 
-export { schema };
+/** protocol.schema.json. Typed here so the published `.d.ts` never imports the JSON:
+ * tsc drops the `with { type: "json" }` attribute from declarations. */
+export const schema: { $id: string; $defs: Record<string, object> } & Record<string, unknown> =
+  schemaJson;
 
 /** A UUID string. Created rows use UUIDv7; command ids too (D11). */
 export type Uuid = string;

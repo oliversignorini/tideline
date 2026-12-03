@@ -2,7 +2,7 @@
 // read synchronously, with a subscription per kind.
 import type { Row, RowRef } from "@tideline/protocol";
 
-import type { Storage, StorageOp } from "./storage";
+import type { Storage, StorageOp } from "./storage.ts";
 
 export interface Collection {
   get(id: string): Row | undefined;
