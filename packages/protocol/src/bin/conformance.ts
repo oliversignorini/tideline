@@ -7,14 +7,18 @@ if (!base) {
   process.exit(2);
 }
 const env = process.env;
+const skip = env.TIDELINE_SKIP_CHECKS?.split(",").filter(Boolean) ?? [];
 const results = await runConformance(base, {
   authA: env.TIDELINE_AUTH_A,
   authB: env.TIDELINE_AUTH_B,
   authReader: env.TIDELINE_AUTH_READER,
+  authA2: env.TIDELINE_AUTH_A2,
   scopeA: env.TIDELINE_SCOPE_A,
   scopeB: env.TIDELINE_SCOPE_B,
+  skip,
 });
 for (const r of results) console.log(r.ok ? `✓ ${r.name}` : `✗ ${r.name}: ${r.error}`);
+for (const name of skip) console.log(`- ${name}: skipped (TIDELINE_SKIP_CHECKS)`);
 const failed = results.filter((r) => !r.ok).length;
 console.log(failed ? `${failed} of ${results.length} failed` : `all ${results.length} passed`);
 // exitCode, not exit(): piped stdout must flush first.

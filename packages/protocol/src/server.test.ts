@@ -35,10 +35,14 @@ const READS: Record<string, string[]> = { ann: ["a", "b"], bob: ["b"], cat: ["b"
 const WRITES: Record<string, string[]> = { ann: ["a", "b"], bob: ["b"] };
 let runs = 0;
 let server: ReferenceServer;
+/** The host's grant table, as `user:id`: rows each user may not see. */
+let hidden: Set<string>;
 
 beforeEach(() => {
   runs = 0;
+  hidden = new Set();
   server = createReferenceServer({
+    canSee: (user, _scope, row) => !hidden.has(`${user}:${row.id}`),
     authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
     canRead: (user, scope) => READS[user]?.includes(scope) ?? false,
     canWrite: (user, scope) => WRITES[user]?.includes(scope) ?? false,
@@ -70,6 +74,10 @@ beforeEach(() => {
       "notes.taken": (tx, args) => {
         tx.put("note", args.id as string, { title: "half" });
         throw new CommandError("slot_taken", "Someone booked it first.", "conflicted");
+      },
+      "notes.hide_from": (tx, args) => {
+        hidden.add(`${args.user}:${args.id}`);
+        tx.visibilityChanged(args.user as string, "note", args.id as string);
       },
       "notes.mine": (tx) => {
         if (tx.user !== "ann") throw new CommandError("permission_denied");
@@ -587,6 +595,116 @@ function reader(res: Response) {
     close: () => body.cancel(),
   };
 }
+
+describe("per-row visibility", () => {
+  const ids = (refs: { id: string }[]) => refs.map((r) => r.id);
+
+  it("asks the visibility hook with the caller, the scope and the row", async () => {
+    const canSee = vi.fn(() => true);
+    server = createReferenceServer({
+      authenticate: () => "ann",
+      canRead: () => true,
+      canWrite: () => true,
+      canSee,
+      commands: { "notes.create": (tx, args) => tx.put("note", args.id as string, { title: "t" }) },
+    });
+    const id = randomUUID();
+    await push("ann", "a", [cmd("notes.create", { id })]);
+    await pull("ann", { scope: "a" });
+    expect(canSee).toHaveBeenCalledWith("ann", "a", {
+      kind: "note",
+      id,
+      version: 1,
+      data: { title: "t" },
+    });
+  });
+
+  it("pulls only the rows the caller may see, and nothing about the others", async () => {
+    const open = await create("b", "open");
+    const secret = randomUUID();
+    hidden.add(`cat:${secret}`);
+    await push("ann", "b", [cmd("notes.create", { id: secret, title: "secret" })]);
+    const cats = await pull("cat", { scope: "b" });
+    expect(ids(cats.rows)).toEqual([open]);
+    expect(cats.deleted).toEqual([]);
+    // seq is the scope's: the caller skips what it may not see.
+    expect(cats.seq).toBe(2);
+    expect(ids((await pull("bob", { scope: "b" })).rows)).toEqual([open, secret]);
+  });
+
+  it("sends a tombstone for a deleted row only to callers who could see it last", async () => {
+    const secret = await create("b", "secret");
+    const open = await create("b", "open");
+    hidden.add(`cat:${secret}`);
+    await push("ann", "b", [cmd("notes.delete", { id: secret }), cmd("notes.delete", { id: open })]);
+    expect(ids((await pull("cat", { scope: "b", since: 2, epoch: "e1" })).deleted)).toEqual([open]);
+    expect(ids((await pull("bob", { scope: "b", since: 2, epoch: "e1" })).deleted)).toEqual([
+      secret,
+      open,
+    ]);
+  });
+
+  it("turns a revoke into a tombstone for that caller alone, with no reset", async () => {
+    const id = await create("b");
+    const [receipt] = await push("ann", "b", [cmd("notes.hide_from", { id, user: "cat" })]);
+    expect(receipt).toMatchObject({ status: "accepted", seq: 2 });
+    const cats = await pull("cat", { scope: "b", since: 1, epoch: "e1" });
+    expect(cats).toMatchObject({ seq: 2, epoch: "e1", reset: false, rows: [] });
+    expect(cats.deleted).toEqual([{ kind: "note", id, version: 1 }]);
+    const bobs = await pull("bob", { scope: "b", since: 1, epoch: "e1" });
+    expect(bobs).toMatchObject({ seq: 2, rows: [], deleted: [] });
+  });
+
+  it("brings a row back to a caller once the host grants it, outside any command", async () => {
+    const id = await create("b");
+    hidden.add(`cat:${id}`);
+    expect((await pull("cat", { scope: "b" })).rows).toEqual([]);
+    hidden.delete(`cat:${id}`);
+    server.visibilityChanged("b", "cat", [{ kind: "note", id }]);
+    const cats = await pull("cat", { scope: "b", since: 1, epoch: "e1" });
+    expect(cats).toMatchObject({ seq: 2, reset: false, deleted: [] });
+    expect(ids(cats.rows)).toEqual([id]);
+    expect((await pull("bob", { scope: "b", since: 1, epoch: "e1" })).rows).toEqual([]);
+  });
+
+  it("logs no visibility entry for a row that does not exist", async () => {
+    server.visibilityChanged("b", "cat", [{ kind: "note", id: randomUUID() }]);
+    expect((await pull("cat", { scope: "b" })).seq).toBe(0);
+  });
+
+  it("pokes every stream of the scope on a visibility entry, with nothing but the position", async () => {
+    const id = await create("b");
+    const events = reader(await call("bob", "/stream?scope=b"));
+    expect(await events.event()).toEqual({ scope: "b", seq: 1, epoch: "e1" });
+    server.visibilityChanged("b", "cat", [{ kind: "note", id }]);
+    expect(await events.event()).toEqual({ scope: "b", seq: 2, epoch: "e1" });
+    await events.close();
+  });
+
+  it("rejects a command on a row the caller can't see with permission_denied, revealing nothing", async () => {
+    const id = await create("b", "bob's only");
+    hidden.add(`ann:${id}`);
+    const tries = [
+      cmd("notes.rename", { id, title: "mine now" }),
+      cmd("notes.rename", { id, title: "mine now" }, { base_versions: [{ kind: "note", id, version: 1 }] }),
+      cmd("notes.rename", { id, title: "mine now" }, { base_versions: [{ kind: "note", id, version: 9 }] }),
+      cmd("notes.create", { id, title: "overwrite" }),
+      cmd("notes.delete", { id }),
+    ];
+    for (const [i, r] of (await push("ann", "b", tries)).entries())
+      expect(r).toEqual({ id: tries[i]!.id, status: "rejected", code: "permission_denied" });
+    const page = await pull("bob", { scope: "b" });
+    expect(page.seq).toBe(1);
+    expect(page.rows[0]!.data).toEqual({ title: "bob's only" });
+  });
+
+  it("lets a command write a row it made, whoever may see it", async () => {
+    const id = randomUUID();
+    hidden.add(`ann:${id}`);
+    const [r] = await push("ann", "b", [cmd("notes.create", { id, title: "for bob" })]);
+    expect(r?.status).toBe("accepted");
+  });
+});
 
 describe("stream", () => {
   it("sends one event per scope when it opens", async () => {

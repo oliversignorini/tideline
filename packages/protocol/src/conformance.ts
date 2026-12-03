@@ -12,12 +12,19 @@ export interface ConformanceOptions {
   authB?: string;
   /** Reads both scopes and may write neither. */
   authReader?: string;
+  /** A second user who reads and writes scopeA, so two writers of one scope can see different rows. */
+  authA2?: string;
   /** User A reads and writes scopeA, not scopeB; user B reads and writes scopeB, not scopeA. */
   scopeA?: string;
   scopeB?: string;
   /** How long to wait for a stream event. */
   streamTimeoutMs?: number;
+  /** Checks not to run, by name: for an adapter that does not implement them yet. Listed by the CLI. */
+  skip?: string[];
 }
+
+/** The per-row visibility checks (#48), for an adapter that skips them until it has the hook. */
+export const VISIBILITY_CHECKS = ["filtered pull", "revoked row", "granted row", "unseen row write"];
 
 export interface CheckResult {
   name: string;
@@ -50,9 +57,11 @@ export async function runConformance(
     authA = "Bearer ann",
     authB = "Bearer bob",
     authReader = "Bearer cat",
+    authA2 = "Bearer dan",
     scopeA = "a",
     scopeB = "b",
     streamTimeoutMs = 5000,
+    skip = [],
   } = options;
   const base = baseUrl.replace(/\/$/, "");
 
@@ -90,12 +99,15 @@ export async function runConformance(
   const a = client(authA);
   const b = client(authB);
   const reader = client(authReader);
+  const a2 = client(authA2);
 
-  const create = (title: string): Command => ({
+  const create = (title: string, priv = false): Command => ({
     id: uuid(),
     name: "notes.create",
-    args: { id: uuid(), title },
+    args: { id: uuid(), title, ...(priv && { private: true }) },
   });
+  const hide = (id: string): Command => ({ id: uuid(), name: "notes.hide", args: { id } });
+  const show = (id: string): Command => ({ id: uuid(), name: "notes.show", args: { id } });
   const rename = (id: string, title: string, base_versions?: RowRef[]): Command => ({
     id: uuid(),
     name: "notes.rename",
@@ -114,6 +126,19 @@ export async function runConformance(
   const epochOf = async (scope: string) =>
     (await (scope === scopeA ? a : b).pull(scope, { limit: 1 })).epoch;
   const ids = (refs: RowRef[]) => refs.map((r) => r.id);
+  /** Every page of a scope after `since`, as one: the rows and tombstones it named. */
+  async function drain(c: ReturnType<typeof client>, scope: string, since: number, epoch: string) {
+    const all = { seq: since, rows: [] as string[], deleted: [] as string[] };
+    for (let pages = 1; ; pages++) {
+      expect(pages <= MAX_PAGES, `still has_more after ${MAX_PAGES} pages`);
+      const page = await c.pull(scope, { since: all.seq, epoch, limit: MAX_PULL_LIMIT });
+      expect(!page.reset, "a pull in the current epoch must not reset");
+      all.seq = page.seq;
+      all.rows.push(...ids(page.rows));
+      all.deleted.push(...ids(page.deleted));
+      if (!page.has_more) return all;
+    }
+  }
 
   async function expectError(res: Response, status: number, code: string) {
     if (res.status !== status) await res.body?.cancel();
@@ -320,6 +345,96 @@ export async function runConformance(
       },
     ],
     [
+      "filtered pull",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [anchor] = await commit(scopeA, create("anchor"));
+        const [mine, open] = [create("ann's only", true), create("everyone's")];
+        await commit(scopeA, mine, open);
+        for (const [who, c] of [
+          ["the other writer", a2],
+          ["the reader", reader],
+        ] as const) {
+          const page = await drain(c, scopeA, anchor!.seq, epoch);
+          expect(page.rows.includes(noteId(open)), `${who} must get the rows they may see`);
+          expect(
+            !page.rows.includes(noteId(mine)) && !page.deleted.includes(noteId(mine)),
+            `${who} must get nothing about a row they may not see, not even a tombstone`,
+          );
+        }
+        const own = await drain(a, scopeA, anchor!.seq, epoch);
+        expect(own.rows.includes(noteId(mine)), "a private row must reach the user who may see it");
+      },
+    ],
+    [
+      "revoked row",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const note = create("shared, then hidden");
+        const [made] = await commit(scopeA, note);
+        const before = await drain(a2, scopeA, made!.seq - 1, epoch);
+        expect(before.rows.includes(noteId(note)), "the other writer must see a shared row");
+        await commit(scopeA, hide(noteId(note)));
+        for (const [who, c] of [
+          ["the other writer", a2],
+          ["the reader", reader],
+        ] as const) {
+          const after = await drain(c, scopeA, before.seq, epoch);
+          expect(
+            after.deleted.includes(noteId(note)) && !after.rows.includes(noteId(note)),
+            `a row ${who} may no longer see must reach them as a tombstone`,
+          );
+        }
+        const kept = await drain(a, scopeA, before.seq, epoch);
+        expect(
+          kept.rows.includes(noteId(note)) && !kept.deleted.includes(noteId(note)),
+          "the user who still sees the row must keep it",
+        );
+      },
+    ],
+    [
+      "granted row",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const note = create("hidden, then shared", true);
+        const [made] = await commit(scopeA, note);
+        const before = await drain(a2, scopeA, made!.seq - 1, epoch);
+        expect(!before.rows.includes(noteId(note)), "the other writer must not see a private row");
+        await commit(scopeA, show(noteId(note)));
+        for (const [who, c] of [
+          ["the other writer", a2],
+          ["the reader", reader],
+        ] as const) {
+          const after = await drain(c, scopeA, before.seq, epoch);
+          expect(after.rows.includes(noteId(note)), `a row granted later must reach ${who}`);
+        }
+      },
+    ],
+    [
+      "unseen row write",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const note = create("ann's only", true);
+        const id = noteId(note);
+        const [made] = await commit(scopeA, note);
+        const attempts = [
+          rename(id, "taken over"),
+          rename(id, "taken over", [{ kind: "note", id, version: 1 }]),
+          rename(id, "taken over", [{ kind: "note", id, version: 7 }]),
+          { ...create("overwrite"), args: { id, title: "overwrite" } },
+          show(id),
+          del(id),
+        ];
+        for (const r of await a2.push(scopeA, attempts))
+          expect(
+            r.status === "rejected" && r.code === "permission_denied" && !("result" in r),
+            `a command on a row the caller can't see must be permission_denied, revealing nothing: ${JSON.stringify(r)}`,
+          );
+        const quiet = await a.pull(scopeA, { since: made!.seq, epoch });
+        expect(quiet.rows.length === 0 && quiet.deleted.length === 0, "a denied write writes nothing");
+      },
+    ],
+    [
       "batch too large",
       async () => {
         const many = Array.from({ length: MAX_PUSH_COMMANDS + 1 }, () => create("many"));
@@ -399,8 +514,11 @@ export async function runConformance(
     ],
   ];
 
+  const unknown = skip.filter((name) => !checks.some(([n]) => n === name));
+  if (unknown.length) throw new Error(`no such checks to skip: ${unknown.join(", ")}`);
   const results: CheckResult[] = [];
   for (const [name, check] of checks) {
+    if (skip.includes(name)) continue;
     try {
       await check();
       results.push({ name, ok: true });

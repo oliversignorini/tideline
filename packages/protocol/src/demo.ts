@@ -6,9 +6,13 @@ import {
   type ReferenceServerOptions,
 } from "./server.ts";
 
-/** Bearer token → scopes. ann reads and writes a, bob reads and writes b, cat only reads both. */
-const READS: Record<string, string[]> = { ann: ["a"], bob: ["b"], cat: ["a", "b"] };
-const WRITES: Record<string, string[]> = { ann: ["a"], bob: ["b"] };
+/** Bearer token → scopes. ann and dan read and write a, bob reads and writes b, cat only reads both. */
+const READS: Record<string, string[]> = { ann: ["a"], dan: ["a"], bob: ["b"], cat: ["a", "b"] };
+const WRITES: Record<string, string[]> = { ann: ["a"], dan: ["a"], bob: ["b"] };
+
+/** A private note (`private_to`) is seen only by the user who made it private; the rest by every reader. */
+const canSee: ReferenceServerOptions["canSee"] = (user, _scope, row) =>
+  typeof row.data.private_to !== "string" || row.data.private_to === user;
 
 const id = (args: Record<string, unknown>) => {
   if (typeof args.id !== "string") throw new CommandError("invalid_args", "Needs an id.");
@@ -21,8 +25,24 @@ const title = (args: Record<string, unknown>) => {
 
 export const notesCommands: Record<string, CommandHandler> = {
   "notes.create": (tx, args) => {
-    tx.put("note", id(args), { title: title(args) });
+    tx.put("note", id(args), { title: title(args), ...(args.private === true && { private_to: tx.user }) });
     return { id: args.id as string };
+  },
+  "notes.hide": (tx, args) => {
+    const note = tx.get("note", id(args));
+    if (!note) throw new CommandError("not_found", "No such note.");
+    if (note.data.private_to) return;
+    tx.put("note", args.id as string, { ...note.data, private_to: tx.user });
+    // Everyone else who read the scope saw it until now.
+    for (const [user, scopes] of Object.entries(READS))
+      if (user !== tx.user && scopes.includes(tx.scope)) tx.visibilityChanged(user, "note", args.id as string);
+  },
+  "notes.show": (tx, args) => {
+    const note = tx.get("note", id(args));
+    if (!note) throw new CommandError("not_found", "No such note.");
+    const { private_to: _, ...data } = note.data;
+    // A row that becomes visible reaches every caller with its write: no visibility entry needed.
+    tx.put("note", args.id as string, data);
   },
   "notes.rename": (tx, args) => {
     const t = title(args);
@@ -42,6 +62,7 @@ export const createDemoServer = (overrides: Partial<ReferenceServerOptions> = {}
     authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
     canRead: allows(READS),
     canWrite: allows(WRITES),
+    canSee,
     commands: notesCommands,
     ...overrides,
   });
