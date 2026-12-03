@@ -23,5 +23,9 @@ coverage/
 .DS_Store
 Thumbs.db
 
+# Next
+.next/
+next-env.d.ts
+
 # Django demo project
 adapters/django/demo/*.sqlite3*

@@ -95,6 +95,15 @@ const isPullQuery = validator("PullQuery");
 const isPushRequest = validator("PushRequest");
 const isScope = validator("Scope");
 
+/** A pull's query string as a `PullQuery`, `limit` capped; null when malformed. Adapters share it. */
+export function parsePullQuery(params: URLSearchParams): PullQuery | null {
+  const q: Record<string, unknown> = {};
+  for (const [k, v] of params)
+    q[k] = (k === "since" || k === "limit") && /^\d+$/.test(v) ? Number(v) : v;
+  if (typeof q.limit === "number") q.limit = Math.min(q.limit, MAX_PULL_LIMIT);
+  return isPullQuery(q) ? (q as unknown as PullQuery) : null;
+}
+
 const key = (kind: string, id: string) => `${kind}:${id}`;
 const fail = (status: number, code: ErrorCode, message: string) =>
   Response.json({ error: { code, message } }, { status });
@@ -271,12 +280,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     const invalid = (what: string) => fail(400, "invalid_request", `Malformed ${what}.`);
 
     if (path === "GET /pull") {
-      const q: Record<string, unknown> = {};
-      for (const [k, v] of url.searchParams)
-        q[k] = (k === "since" || k === "limit") && /^\d+$/.test(v) ? Number(v) : v;
-      if (typeof q.limit === "number") q.limit = Math.min(q.limit, MAX_PULL_LIMIT);
-      if (!isPullQuery(q)) return invalid("pull query");
-      const query = q as unknown as PullQuery;
+      const query = parsePullQuery(url.searchParams);
+      if (!query) return invalid("pull query");
       if (!options.canRead(user, query.scope)) return forbidden();
       return Response.json(pull(query));
     }

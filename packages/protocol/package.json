@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./server": "./src/server.ts",
-    "./demo": "./src/demo.ts"
+    "./demo": "./src/demo.ts",
+    "./conformance": "./src/conformance.ts"
   },
   "scripts": {
     "typecheck": "tsc",
