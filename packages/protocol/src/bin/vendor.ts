@@ -14,24 +14,31 @@ const SOURCES: Record<string, [from: string, to: string]> = {
 };
 const SKIP = new Set(["bin", "tab-fixture", "__pycache__"]);
 const MARKER = "VENDORED.md";
+const TEST = /\.(test|spec)\.[jt]sx?$|(^|[\\/])test_[^\\/]*\.py$/;
 
-/** Replaces `<root>/<package's folder>` with that package's sources at commit `sha`. */
-export function vendor(root: string, pkg: string, sha: string): void {
-  const source = Object.hasOwn(SOURCES, pkg) ? SOURCES[pkg] : undefined;
-  if (!source) throw new Error(`unknown package ${pkg}: one of ${Object.keys(SOURCES).join(", ")}`);
-  const [from, to] = source;
-  const dest = join(root, to);
-  if (existsSync(dest) && readdirSync(dest).length && !existsSync(join(dest, MARKER)))
-    throw new Error(`${dest} is not a tideline copy (no ${MARKER}); move it away first`);
-  rmSync(dest, { recursive: true, force: true });
-  cpSync(join(repo, from), dest, {
-    recursive: true,
-    filter: (path) => !SKIP.has(basename(path)) && !/\.test\.tsx?$/.test(path),
+/** Replaces `<root>/<package's folder>` for each package with its sources at commit `sha`.
+ * Checks every package first, so a bad one leaves the destination as it was. */
+export function vendor(root: string, pkgs: string[], sha: string): void {
+  const copies = pkgs.map((pkg) => {
+    if (!Object.hasOwn(SOURCES, pkg))
+      throw new Error(`unknown package ${pkg}: one of ${Object.keys(SOURCES).join(", ")}`);
+    const [from, to] = SOURCES[pkg]!;
+    const dest = join(root, to);
+    if (existsSync(dest) && readdirSync(dest).length && !existsSync(join(dest, MARKER)))
+      throw new Error(`${dest} is not a tideline copy (no ${MARKER}); move it away first`);
+    return { from, dest };
   });
-  writeFileSync(
-    join(dest, MARKER),
-    `Copied from tideline \`${from}\` at ${sha} by \`pnpm vendor\`. Don't edit it here: change tideline, then run \`pnpm vendor\` again.\n`,
-  );
+  for (const { from, dest } of copies) {
+    rmSync(dest, { recursive: true, force: true });
+    cpSync(join(repo, from), dest, {
+      recursive: true,
+      filter: (path) => !SKIP.has(basename(path)) && !TEST.test(path),
+    });
+    writeFileSync(
+      join(dest, MARKER),
+      `Copied from tideline \`${from}\` at ${sha} by \`pnpm vendor\`. Don't edit it here: change tideline, then run \`pnpm vendor\` again.\n`,
+    );
+  }
 }
 
 // Run as a script, not imported by its test.
@@ -43,7 +50,7 @@ if (resolve(process.argv[1] ?? "") === import.meta.filename) {
   }
   const sha = execSync("git describe --always --dirty", { cwd: repo }).toString().trim();
   try {
-    for (const pkg of pkgs) vendor(resolve(dest), pkg, sha);
+    vendor(resolve(dest), pkgs, sha);
   } catch (e) {
     console.error(e instanceof Error ? e.message : e);
     process.exit(1);
