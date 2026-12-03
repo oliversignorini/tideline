@@ -11,8 +11,10 @@
   "dependencies": {
     "@tideline/client": "workspace:*",
     "@tideline/react": "workspace:*",
+    "@tideline/vue": "workspace:*",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "vue": "^3.5.0"
   },
   "devDependencies": {
     "@tideline/drizzle-demo": "workspace:*",
