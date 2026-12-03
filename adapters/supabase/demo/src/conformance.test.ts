@@ -30,8 +30,9 @@ it.skipIf(!supabase)("passes the full conformance suite", { timeout: 480_000 }, 
     authA: users.ann,
     authB: users.bob,
     authReader: users.cat,
+    severalRequests: true,
   });
   expect(results.filter((r) => !r.ok)).toEqual([]);
   // Every check ran: the list in packages/protocol/src/conformance.test.ts.
-  expect(results).toHaveLength(13);
+  expect(results).toHaveLength(16);
 });

@@ -120,7 +120,8 @@ describe("conformance", () => {
     const forget = async (req: Request, res: Response) => {
       if (!new URL(req.url).pathname.endsWith("/push") || res.status !== 200) return res;
       const body = (await res.json()) as { results: { code?: string }[] };
-      for (const r of body.results) if (r.code === "stopped") r.code = `stopped-${crypto.randomUUID()}`;
+      for (const r of body.results)
+        if (r.code === "stopped") r.code = `stopped-${crypto.randomUUID()}`;
       return Response.json(body);
     };
     const results = await runConformance(BASE, {

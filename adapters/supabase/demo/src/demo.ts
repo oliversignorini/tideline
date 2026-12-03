@@ -63,6 +63,19 @@ export function createDemo({ url, anonKey, serviceRoleKey }: DemoEnv) {
       "notes.delete": async (db, args, { scope }) => {
         await deleteNote(db, { id: text(args, "id"), scope });
       },
+      // Two requests, so the conformance checks for commands over several requests reach the adapter.
+      "notes.rename_pair": async (db, args, { scope }) => {
+        const ids = args.ids;
+        if (!Array.isArray(ids) || ids.length !== 2)
+          throw new CommandError("invalid_args", "Needs two ids.");
+        const title = text(args, "title");
+        for (const [i, id] of ids.entries()) {
+          if (i === 1 && args.stop === true)
+            throw new CommandError("stopped", "Stopped after one.");
+          if (!(await renameNote(db, { id: String(id), scope, title })))
+            throw new CommandError("not_found", "No such note.");
+        }
+      },
     },
   });
 }

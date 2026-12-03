@@ -59,6 +59,19 @@ export const notesCommands: Record<string, CommandHandler> = {
     tx.put("note", args.id as string, { ...note.data, title: t });
   },
   "notes.delete": (tx, args) => tx.delete("note", id(args)),
+  // Renames two notes, one write each; `stop` rejects after the first (conformance: several requests).
+  "notes.rename_pair": (tx, args) => {
+    const t = title(args);
+    const ids = args.ids;
+    if (!Array.isArray(ids) || ids.length !== 2)
+      throw new CommandError("invalid_args", "Needs two ids.");
+    for (const [i, noteId] of ids.entries()) {
+      if (i === 1 && args.stop === true) throw new CommandError("stopped", "Stopped after one.");
+      const note = tx.get("note", String(noteId));
+      if (!note) throw new CommandError("not_found", "No such note.");
+      tx.put("note", String(noteId), { ...note.data, title: t });
+    }
+  },
 };
 
 const allows = (table: Record<string, string[]>) => (user: string, scope: string) =>
