@@ -218,6 +218,8 @@ describe("push", () => {
           await tx.insert(notes).values({ id: String(args.id), scope, title: String(args.title) });
           if (args.title === "refused") throw new CommandError("too_rude", "No.");
           if (args.title === "bug") throw new Error("a host bug");
+          if (args.title === "deadlock")
+            throw Object.assign(new Error("deadlock detected"), { code: "40P01" });
           await recordChange(tx, { scope, kind: "note", id: String(args.id) });
           return { id: args.id };
         },
@@ -265,6 +267,19 @@ describe("push", () => {
     ]);
     expect((await db.select().from(notes)).map((n) => n.id)).toEqual([id(3)]);
     expect(await push([create(1)])).toEqual([results[0]]);
+  });
+
+  it("fails the push on a deadlock, storing nothing for that command", async () => {
+    const res = await tideline().POST(
+      new Request("http://app/api/tideline/push", {
+        method: "POST",
+        headers: { authorization: "Bearer ann" },
+        body: JSON.stringify({ scope: "a", commands: [create(1), create(2, "deadlock")] }),
+      }),
+    );
+    expect(res.status).toBe(500);
+    const stored = await db.select().from(tidelineSchema.tidelineReceipts);
+    expect(stored.map((r) => r.commandId)).toEqual([id(101)]);
   });
 
   it("rejects an unknown command and goes on", async () => {

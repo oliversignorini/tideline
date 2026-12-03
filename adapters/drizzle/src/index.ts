@@ -132,7 +132,9 @@ function transient(e: unknown): boolean {
 /** Next route handlers for `{base}/pull`, `/push` and `/stream`: mount at `app/<base>/[...path]/route.ts`. */
 export function createTideline<User>(options: TidelineOptions<User>) {
   const { db } = options;
-  // In-process pokes: a push wakes this instance's streams. Other writers reach them at a heartbeat.
+  // shortcut: a push pokes only this instance's streams; other writers (the host's own services,
+  // bumpEpoch, other instances) reach them at the next heartbeat. Upgrade with LISTEN/NOTIFY or a
+  // broker once the Next live-stream question in decisions.md is settled.
   const streams = new Set<(scope: Scope) => void>();
   const poke = (scope: Scope) => streams.forEach((wake) => wake(scope));
 
@@ -304,16 +306,22 @@ export function createTideline<User>(options: TidelineOptions<User>) {
   }
 
   /** Where `scope` is now, as pull would say it: its last change's `seq`, and its epoch. */
-  async function position(scope: Scope) {
-    const [{ seq }] = (await db
-      .select({ seq: max(changes.seq) })
-      .from(changes)
-      .where(eq(changes.scope, scope))) as [{ seq: number | null }];
-    const [counter] = await db
-      .select({ epoch: counters.epoch })
-      .from(counters)
-      .where(eq(counters.scope, scope));
-    return { scope, seq: seq ?? 0, epoch: counter?.epoch ?? EMPTY_EPOCH };
+  function position(scope: Scope) {
+    // One snapshot, so the pair is one that existed.
+    return db.transaction(
+      async (tx) => {
+        const [{ seq }] = (await tx
+          .select({ seq: max(changes.seq) })
+          .from(changes)
+          .where(eq(changes.scope, scope))) as [{ seq: number | null }];
+        const [counter] = await tx
+          .select({ epoch: counters.epoch })
+          .from(counters)
+          .where(eq(counters.scope, scope));
+        return { scope, seq: seq ?? 0, epoch: counter?.epoch ?? EMPTY_EPOCH };
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
   }
 
   /**
@@ -327,7 +335,8 @@ export function createTideline<User>(options: TidelineOptions<User>) {
     const poked = new Set<Scope>();
     let wake = () => {};
     const listener = (scope: Scope) => {
-      if (scopes.includes(scope)) poked.add(scope);
+      if (!scopes.includes(scope)) return;
+      poked.add(scope);
       wake();
     };
     const close = () => {
@@ -364,9 +373,9 @@ export function createTideline<User>(options: TidelineOptions<User>) {
                 }));
               clearTimeout(timer);
               if (closed) break;
-              if (!woke) write(": ping\n\n");
-              // Every scope is re-read once a heartbeat, however busy the others are.
+              // A ping, and every scope re-read, once a heartbeat however busy the stream is.
               if (!woke || Date.now() - readAllAt >= HEARTBEAT_MS) {
+                write(": ping\n\n");
                 due = scopes;
                 readAllAt = Date.now();
               } else due = [...poked];
@@ -422,7 +431,7 @@ export function createTideline<User>(options: TidelineOptions<User>) {
       if (!(await options.canRead(user, query.scope))) return forbidden();
       return Response.json(await pull(query));
     } catch (e) {
-      return failed("GET", e);
+      return failed("pull or stream", e);
     }
   }
 

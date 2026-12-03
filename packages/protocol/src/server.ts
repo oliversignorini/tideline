@@ -132,18 +132,27 @@ export async function parsePush(req: Request): Promise<PushRequest | Response> {
     : fail(400, "invalid_request", "Malformed push body.");
 }
 
+/** How much of a too-large body is read and dropped before its connection is given up on. */
+const MAX_DRAIN_BYTES = 16 * MAX_PUSH_BYTES;
+
 /**
  * The body as text, or null when it passes MAX_PUSH_BYTES. Past the limit the rest is read and
- * dropped, never kept: an unread body leaves the connection unusable, and the next request on it
- * fails.
+ * dropped, never kept, up to MAX_DRAIN_BYTES: an unread body leaves a kept-alive connection
+ * unusable, and the next request on it fails.
  */
 async function readBody(req: Request): Promise<string | null> {
+  const declared = Number(req.headers.get("content-length"));
+  if (declared > MAX_DRAIN_BYTES) return null;
   const chunks: Uint8Array[] = [];
-  let size = Number(req.headers.get("content-length")) > MAX_PUSH_BYTES ? Infinity : 0;
+  let size = 0;
   const reader = req.body?.getReader();
-  for (let r = await reader?.read(); r && !r.done; r = await reader!.read())
-    if ((size += r.value.byteLength) <= MAX_PUSH_BYTES) chunks.push(r.value);
-  return size > MAX_PUSH_BYTES ? null : Buffer.concat(chunks).toString("utf8");
+  for (let r = await reader?.read(); r && !r.done; r = await reader!.read()) {
+    if ((size += r.value.byteLength) > MAX_DRAIN_BYTES) return null;
+    if (size <= MAX_PUSH_BYTES) chunks.push(r.value);
+  }
+  return size > MAX_PUSH_BYTES || declared > MAX_PUSH_BYTES
+    ? null
+    : Buffer.concat(chunks).toString("utf8");
 }
 
 const key = (kind: string, id: string) => `${kind}:${id}`;
