@@ -9,3 +9,5 @@
 - **Takeover**: when the leader closes or dies, the browser frees the lock and a waiting follower becomes the leader, rereading disk first.
 - **Collection definition**: an app's statement of what one kind's rows hold, `collection<Note>()`. Type-only: it types appliers and the React hooks; the server still validates (D17).
 - **Sync status**: online, the commands the server has not answered, and the syncing tab's last round error. Every tab has one; followers hear the error from the leader.
+- **Visibility**: whether one caller may see one row of a scope they read, as the host's row hook answers it. Pull leaves out what the caller may not see (D19).
+- **Visibility entry**: a change log entry for one row and one user, logged when that user's visibility of the row changes; only that user's pulls name the row, as a tombstone or as the row (D19).
