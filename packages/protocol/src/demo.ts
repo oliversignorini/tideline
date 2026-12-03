@@ -25,6 +25,9 @@ const title = (args: Record<string, unknown>) => {
 
 export const notesCommands: Record<string, CommandHandler> = {
   "notes.create": (tx, args) => {
+    // Making a visible note private is notes.hide's, with its visibility entries.
+    if (args.private === true && tx.get("note", id(args)))
+      throw new CommandError("already_exists", "Hide the note instead.");
     tx.put("note", id(args), {
       title: title(args),
       ...(args.private === true && { private_to: tx.user }),

@@ -277,15 +277,16 @@ describe("conformance", () => {
     [
       "a pull that answers unseen rows as tombstones",
       "filtered pull",
+      // Past a bootstrap: a bootstrap's tombstones belong to the revoked row check.
       (s) =>
-        fetcher(
-          s,
-          editOthersPull(s, async (body, asAnn) => {
+        fetcher(s, async (req, res) => {
+          if (!Number(new URL(req.url).searchParams.get("since") ?? 0)) return res;
+          return editOthersPull(s, async (body, asAnn) => {
             const seen = new Set(body.rows.map((r) => r.id));
             for (const { kind, id, version } of (await asAnn()).rows)
               if (!seen.has(id)) body.deleted.push({ kind, id, version });
-          }),
-        ),
+          })(req, res);
+        }),
     ],
     [
       "a bootstrap that answers hidden rows as tombstones",

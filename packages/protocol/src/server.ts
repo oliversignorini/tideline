@@ -176,13 +176,18 @@ async function readBody(req: Request): Promise<string | null> {
     : Buffer.concat(chunks).toString("utf8");
 }
 
+/** Thrown inside a transaction that touches a row its caller may not see. */
+const UNSEEN = new CommandError("permission_denied");
+/** Denials of unseen rows, which are never stored as receipts. */
+const unstored = new WeakSet<Receipt>();
+
 const key = (kind: string, id: string) => `${kind}:${id}`;
 const fail = (status: number, code: ErrorCode, message: string) =>
   Response.json({ error: { code, message } }, { status });
 
 export function createReferenceServer(options: ReferenceServerOptions): ReferenceServer {
   const sees = (user: string, scope: Scope, { kind, id, version, data, last }: StoredRow) =>
-    options.canSee?.(user, scope, { kind, id, version, data: (data ?? last)! }) ?? true;
+    options.canSee?.(user, scope, { kind, id, version, data: data ?? last ?? {} }) ?? true;
   const scopes = new Map<Scope, ScopeSnapshot>();
   // Outside the snapshot, so a restore never hands out an epoch a client already saw.
   const epochCounts = new Map<Scope, number>();
@@ -227,10 +232,12 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     const seq = since + page.length;
     // Each row the page names, and whether a visibility entry names it to this caller.
     const named = new Map<string, boolean>();
+    // Rows the caller could have held: those logged at or before `since`. Nothing on a bootstrap.
+    const before = new Set(s.log.slice(0, since).map((e) => key(e.kind, e.id)));
     for (const e of page) {
       if (e.for !== undefined && e.for !== user) continue;
       const k = key(e.kind, e.id);
-      named.set(k, named.get(k) || e.for === user);
+      named.set(k, named.get(k) || (e.for === user && before.has(k)));
     }
     const rows: PullResponse["rows"] = [];
     const deleted: PullResponse["deleted"] = [];
@@ -249,7 +256,11 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     const handler = Object.hasOwn(options.commands, c.name) ? options.commands[c.name] : undefined;
     if (!handler) return { id: c.id, status: "rejected", code: "unknown_command" };
     const s = state(scope);
-    const denied = (): Receipt => ({ id: c.id, status: "rejected", code: "permission_denied" });
+    const denied = (): Receipt => {
+      const receipt: Receipt = { id: c.id, status: "rejected", code: "permission_denied" };
+      unstored.add(receipt);
+      return receipt;
+    };
     const unseen = (k: string) => {
       const row = s.rows.get(k);
       return !!row && !sees(user, scope, row);
@@ -269,7 +280,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     const writes = new Map<string, StoredRow>();
     const revealed: LogEntry[] = [];
     const guard = (kind: string, id: string) => {
-      if (unseen(key(kind, id))) throw new CommandError("permission_denied");
+      if (unseen(key(kind, id))) throw UNSEEN;
     };
     const tx: Tx = {
       user,
@@ -303,6 +314,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     try {
       result = handler(tx, c.args);
     } catch (e) {
+      if (e === UNSEEN) return denied();
       if (!(e instanceof CommandError))
         return { id: c.id, status: "rejected", code: "internal_error" };
       return { id: c.id, status: e.status, code: e.code, ...(e.message && { message: e.message }) };
@@ -337,7 +349,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     const last = s.log.length;
     const receipt = execute(user, scope, c);
     // Stored with the commit, before anyone is told: a command that committed always replays.
-    s.receipts.set(c.id, receipt);
+    // An unseen row's denial is not: nothing ran, so it may run once the caller can see the row.
+    if (!unstored.has(receipt)) s.receipts.set(c.id, receipt);
     if (s.log.length > last) moved(scope);
     return receipt;
   }
