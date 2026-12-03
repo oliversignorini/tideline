@@ -40,7 +40,7 @@ Read `decisions.md` first. Each issue is one session and one PR into `beta`.
 
 Decision D18: tideline installs from public packages, not copied-in source. The engine is versioned packages; the app-side glue is scaffolded files the app owns.
 
-20. **#76 Record the decision and the package conventions.** D18 here and in `decisions.md`, the package rule in `AGENTS.md`. Done when: the three docs agree. Blocked by: Checkpoint M3
+20. **#76 Record the decision and the package conventions.** D18 in `decisions.md`, this milestone, and the package rule in `AGENTS.md`. Done when: the three docs agree. Blocked by: Checkpoint M3
 21. **#77 Build each package to `dist`.** ESM plus types, publishable manifests, `pnpm pack:check` in CI; the wheel checked too. Done when: `pnpm pack:check` passes locally and in CI. Blocked by: 20
 22. **#78 One version for every package.** Changesets as one fixed group, `tideline-django` kept on the same number, one changelog. Done when: `pnpm changeset version` moves all five packages together and a hand-edited mismatch fails CI. Blocked by: 21
 23. **#79 Protocol version check on connect.** A protocol version in `docs/protocol.md` and the conformance suite, then the reference server, client and both adapters; a mismatch stops syncing and shows in the sync status. Done when: the suite passes on all three backends with the new checks. Blocked by: 20
