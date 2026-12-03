@@ -60,6 +60,31 @@ function stickyHides(): ReferenceServerOptions["canSee"] {
   };
 }
 
+/** Pulls that name `param`, rewritten by `edit`. */
+const editPartialPull =
+  (param: string, edit: (body: PullResponse, url: URL) => Promise<void> | void) =>
+  async (req: Request, res: Response) => {
+    const url = new URL(req.url);
+    if (!url.pathname.endsWith("/pull") || !url.searchParams.has(param) || res.status !== 200)
+      return res;
+    const body = (await res.json()) as PullResponse;
+    await edit(body, url);
+    return Response.json(body);
+  };
+
+/** The demo's open-notes window, but a note once seen done stays out of it. */
+function stickyDone(): NonNullable<ReferenceServerOptions["windows"]> {
+  const closed = new Set<string>();
+  return {
+    note: {
+      open: (_user, row) => {
+        if (row.data.done === true) closed.add(row.id);
+        return !closed.has(row.id);
+      },
+    },
+  };
+}
+
 /** Answers a 400 on `path` with a 500, as an adapter that crashes on bad input would. */
 const crashOn400 = (path: string) => async (req: Request, res: Response) =>
   new URL(req.url).pathname.endsWith(path) && res.status === 400
@@ -83,6 +108,11 @@ describe("conformance", () => {
       "revoked row",
       "granted row",
       "unseen row write",
+      "windowed bootstrap",
+      "entering a window",
+      "leaving a window",
+      "on-demand fetch",
+      "unasked kind",
       "batch too large",
       "invalid input",
       "unknown command",
@@ -97,7 +127,7 @@ describe("conformance", () => {
     expect(failed(results)).toEqual([]);
     expect(results.map((r) => r.name)).not.toContain("revoked row");
     expect(results.map((r) => r.name)).not.toContain("granted row");
-    expect(results).toHaveLength(15);
+    expect(results).toHaveLength(20);
     await expect(runConformance(BASE, { fetch, skip: ["revoked rows"] })).rejects.toThrow(
       "no such checks to skip: revoked rows",
     );
@@ -524,6 +554,59 @@ describe("conformance", () => {
       },
     ],
   ];
+
+  broken.push(
+    [
+      "a bootstrap that ignores the window",
+      "windowed bootstrap",
+      (s) => async (input, init) => {
+        const url = new URL(new Request(input, init).url);
+        if (url.pathname.endsWith("/pull") && !Number(url.searchParams.get("since") ?? 0))
+          url.searchParams.delete("windows");
+        return s.handle(new Request(url, init));
+      },
+    ],
+    [
+      "a window that never takes a row back",
+      "entering a window",
+      () => fetcher(createDemoServer({ windows: stickyDone() })),
+    ],
+    [
+      "a windowed pull that never says a row left",
+      "leaving a window",
+      (s) => fetcher(s, editPartialPull("windows", (b) => void (b.deleted = []))),
+    ],
+    [
+      "a fetch that skips the row hook",
+      "on-demand fetch",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        if (!req.url.endsWith("/fetch") || req.headers.get("authorization") !== "Bearer dan")
+          return s.handle(req);
+        const headers = new Headers(req.headers);
+        headers.set("authorization", "Bearer ann");
+        return s.handle(new Request(req.url, { method: "POST", headers, body: await req.text() }));
+      },
+    ],
+    [
+      "a fetch whose rows a pull never updates",
+      "on-demand fetch",
+      (s) =>
+        fetcher(
+          s,
+          editPartialPull("kinds", (b) => void (b.rows = [])),
+        ),
+    ],
+    [
+      "a pull that sends every kind",
+      "unasked kind",
+      (s) => async (input, init) => {
+        const url = new URL(new Request(input, init).url);
+        if (url.pathname.endsWith("/pull")) url.searchParams.delete("kinds");
+        return s.handle(new Request(url, init));
+      },
+    ],
+  );
 
   it.each(broken)("fails against %s", async (_, check, make) => {
     const results = await runConformance(BASE, {

@@ -46,6 +46,7 @@ beforeEach(() => {
     authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
     canRead: (user, scope) => READS[user]?.includes(scope) ?? false,
     canWrite: (user, scope) => WRITES[user]?.includes(scope) ?? false,
+    windows: { note: { short: (_user, row) => String(row.data.title).length <= 4 } },
     commands: {
       "notes.create": (tx, args) => {
         runs++;
@@ -734,6 +735,69 @@ describe("per-row visibility", () => {
     hidden.add(`ann:${id}`);
     const [r] = await push("ann", "b", [cmd("notes.create", { id, title: "for bob" })]);
     expect(r?.status).toBe("accepted");
+  });
+});
+
+describe("partial sync", () => {
+  const ids = (refs: { id: string }[]) => refs.map((r) => r.id).sort();
+  const rawFetch = (user: string, body: unknown) =>
+    call(user, "/fetch", { method: "POST", body: JSON.stringify(body) });
+
+  it("reads comma lists of kinds and windows, a kind named whole winning over its windows", async () => {
+    const short = await create("a", "rope");
+    const long = await create("a", "a long title");
+    expect(ids((await pull("ann", { scope: "a", windows: "note.short" })).rows)).toEqual([short]);
+    const both = await pull("ann", { scope: "a", kinds: "task,note", windows: "note.short" });
+    expect(ids(both.rows)).toEqual([short, long].sort());
+    const none = await pull("ann", { scope: "a", kinds: "" });
+    expect(none.rows).toEqual([]);
+    expect(none.seq).toBe(2);
+  });
+
+  it("answers 400 to a window the server does not offer", async () => {
+    await expectError(await call("ann", "/pull?scope=a&windows=note.nope"), 400, "invalid_request");
+    await expectError(await call("ann", "/pull?scope=a&windows=task.short"), 400, "invalid_request");
+    await expectError(await call("ann", "/pull?scope=a&windows=short"), 400, "invalid_request");
+  });
+
+  it("sends no tombstone for a row out of every window that was never logged before since", async () => {
+    const id = randomUUID();
+    await push("ann", "a", [cmd("notes.create", { id, title: "a long title" })]);
+    const page = await pull("ann", { scope: "a", since: 0, windows: "note.short" });
+    expect(page.deleted).toEqual([]);
+    await push("ann", "a", [cmd("notes.rename", { id, title: "still too long" })]);
+    const later = await pull("ann", { scope: "a", since: 1, epoch: page.epoch, windows: "note.short" });
+    expect(ids(later.deleted)).toEqual([id]);
+  });
+
+  it("fetches by id and by field, each row once, at the scope's position", async () => {
+    const one = await create("b", "same");
+    const two = await create("b", "same");
+    hidden.add(`cat:${two}`);
+    const res = await rawFetch("cat", {
+      scope: "b",
+      keys: [
+        { kind: "note", id: one },
+        { kind: "note", field: "title", value: "same" },
+        { kind: "task", id: one },
+      ],
+    });
+    const body = valid("FetchResponse", await res.json()) as { rows: { id: string }[]; seq: number };
+    expect(ids(body.rows)).toEqual([one]);
+    expect(body.seq).toBe(2);
+  });
+
+  it("answers fetch errors like pull's", async () => {
+    const key = { kind: "note", id: randomUUID() };
+    await expectError(await rawFetch("bob", { scope: "a", keys: [key] }), 403, "scope_forbidden");
+    await expectError(await rawFetch("ann", { scope: "a", keys: [] }), 400, "invalid_request");
+    const many = Array.from({ length: 101 }, () => key);
+    await expectError(await rawFetch("ann", { scope: "a", keys: many }), 400, "invalid_request");
+    await expectError(
+      await call(null, "/fetch", { method: "POST", body: "{}" }),
+      401,
+      "unauthenticated",
+    );
   });
 });
 
