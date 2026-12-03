@@ -1,7 +1,7 @@
 // The change log and pull route on a real Postgres (PGlite), against the rules in docs/protocol.md.
 import { PGlite } from "@electric-sql/pglite";
 import { generateDrizzleJson, generateMigration } from "drizzle-kit/api";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 import { pgTable, text, uuid } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/pglite";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -59,6 +59,25 @@ describe("recordChange", () => {
     ).rejects.toThrow("the host's write failed");
     expect(await write("a", 1, "one")).toEqual({ seq: 1, version: 1 });
   });
+
+  it("raises a row's version once per command, however often it is recorded", async () => {
+    await write("a", 1, "one");
+    const twice = await db.transaction(async (tx) => {
+      const first = await recordChange(tx, { scope: "a", kind: "note", id: id(1) });
+      const again = await recordChange(tx, { scope: "a", kind: "note", id: id(1), deleted: true });
+      return [first, again];
+    });
+    expect(twice).toEqual([
+      { seq: 2, version: 2 },
+      { seq: 2, version: 2 },
+    ]);
+    const log = await db.select().from(tidelineSchema.tidelineChanges);
+    expect(log.map((e) => [e.seq, e.version, e.deleted])).toEqual([
+      [1, 1, false],
+      [2, 2, true],
+    ]);
+    expect(await write("a", 1, "back")).toEqual({ seq: 3, version: 3 });
+  });
 });
 
 describe("pull", () => {
@@ -98,15 +117,32 @@ describe("pull", () => {
     expect(await db.select().from(tidelineSchema.tidelineCounters)).toEqual([]);
   });
 
-  it("tombstones only what the log says was deleted, never a row the hook left out", async () => {
+  it("tombstones a row the hook leaves out, at its last version", async () => {
     await write("a", 1, "one");
+    await write("a", 1, "uno");
     await db
       .update(notes)
       .set({ scope: "elsewhere" })
       .where(eq(notes.id, id(1)));
     const page = await pull("scope=a");
     expect(page.rows).toEqual([]);
-    expect(page.deleted).toEqual([]);
+    expect(page.deleted).toEqual([{ kind: "note", id: id(1), version: 2 }]);
+  });
+
+  it("pages and resets by the log, not the counter", async () => {
+    for (let n = 1; n <= 3; n++) await write("a", n, `n${n}`);
+    const { epoch } = await pull("scope=a");
+    // The log lost its tail (a partial restore): the counter still says 3.
+    await db
+      .delete(tidelineSchema.tidelineChanges)
+      .where(gt(tidelineSchema.tidelineChanges.seq, 1));
+    expect(await pull(`scope=a&since=1&epoch=${epoch}`)).toMatchObject({
+      seq: 1,
+      has_more: false,
+      reset: false,
+    });
+    const past = await pull(`scope=a&since=2&epoch=${epoch}`);
+    expect(past).toMatchObject({ seq: 1, has_more: false, reset: true });
   });
 
   it("returns each changed row once at its current version, and tombstones", async () => {
