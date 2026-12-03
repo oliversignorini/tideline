@@ -502,29 +502,9 @@ export interface SyncedWidget {
 const collections = { widget: collection<SyncedWidget>() };
 type Tx = ApplierTx<typeof collections>;
 
-/** Each command's instant local result; the server's answer replaces it. */
+/** Each command's instant local result; the server's answer replaces it.
+ * One per command a page sends: this screen sends only widgets.delete. */
 const appliers = {
-  "widgets.create": (
-    tx: Tx,
-    args: {
-      id: string;
-      name: string;
-      description?: string;
-      status?: string;
-      created_at: string;
-    },
-  ) =>
-    tx.put("widget", args.id, {
-      name: args.name,
-      description: args.description ?? "",
-      status: args.status ?? "",
-      created_at: args.created_at,
-    }),
-  "widgets.update": (tx: Tx, { id, ...patch }: { id: string } & Partial<SyncedWidget>) => {
-    const widget = tx.get("widget", id);
-    if (!widget) throw new Error("No such widget.");
-    tx.put("widget", id, { ...widget.data, ...patch });
-  },
   "widgets.delete": (tx: Tx, args: { id: string }) => tx.delete("widget", args.id),
 };
 
@@ -854,7 +834,7 @@ export function WidgetsSync({
          open={Boolean(rowPendingDelete)}
 ```
 
-The new and edit pages stay on the REST API: their writes go through the same services, so they reach the list live. The list no longer pages: a scope syncs whole (D16).
+The new and edit pages stay on the REST API: their writes go through the same services, so they reach the list live. Moving one onto a command (`widgets.create`, `widgets.update`, already in `sync.py`) means sending it with `useCommand` and adding its applier to `sync.tsx`. An applier is pure: `widgets.create` takes `id` and `created_at` from its args, set by the caller when it makes the command, never `new Date()` inside the applier; skiff's `NoteForm` shows the pattern. The list no longer pages: a scope syncs whole (D16).
 
 The browser's copy needs IndexedDB and Web Locks, so the page must be a secure context: `https`, or `localhost`. keel's dev hosts are `http://app.lvh.me`, which is not one: in Chrome, add `http://app.lvh.me:3000` (your slot's web port) at `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and relaunch. Without it the page says the offline copy did not open. Production serves `https` and needs nothing.
 
