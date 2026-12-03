@@ -25,7 +25,10 @@ const title = (args: Record<string, unknown>) => {
 
 export const notesCommands: Record<string, CommandHandler> = {
   "notes.create": (tx, args) => {
-    tx.put("note", id(args), { title: title(args), ...(args.private === true && { private_to: tx.user }) });
+    tx.put("note", id(args), {
+      title: title(args),
+      ...(args.private === true && { private_to: tx.user }),
+    });
     return { id: args.id as string };
   },
   "notes.hide": (tx, args) => {
@@ -35,12 +38,14 @@ export const notesCommands: Record<string, CommandHandler> = {
     tx.put("note", args.id as string, { ...note.data, private_to: tx.user });
     // Everyone else who read the scope saw it until now.
     for (const [user, scopes] of Object.entries(READS))
-      if (user !== tx.user && scopes.includes(tx.scope)) tx.visibilityChanged(user, "note", args.id as string);
+      if (user !== tx.user && scopes.includes(tx.scope))
+        tx.visibilityChanged(user, "note", args.id as string);
   },
   "notes.show": (tx, args) => {
     const note = tx.get("note", id(args));
     if (!note) throw new CommandError("not_found", "No such note.");
-    const { private_to: _, ...data } = note.data;
+    const data = { ...note.data };
+    delete data.private_to;
     // A row that becomes visible reaches every caller with its write: no visibility entry needed.
     tx.put("note", args.id as string, data);
   },

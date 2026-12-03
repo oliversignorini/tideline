@@ -636,7 +636,10 @@ describe("per-row visibility", () => {
     const secret = await create("b", "secret");
     const open = await create("b", "open");
     hidden.add(`cat:${secret}`);
-    await push("ann", "b", [cmd("notes.delete", { id: secret }), cmd("notes.delete", { id: open })]);
+    await push("ann", "b", [
+      cmd("notes.delete", { id: secret }),
+      cmd("notes.delete", { id: open }),
+    ]);
     expect(ids((await pull("cat", { scope: "b", since: 2, epoch: "e1" })).deleted)).toEqual([open]);
     expect(ids((await pull("bob", { scope: "b", since: 2, epoch: "e1" })).deleted)).toEqual([
       secret,
@@ -686,8 +689,16 @@ describe("per-row visibility", () => {
     hidden.add(`ann:${id}`);
     const tries = [
       cmd("notes.rename", { id, title: "mine now" }),
-      cmd("notes.rename", { id, title: "mine now" }, { base_versions: [{ kind: "note", id, version: 1 }] }),
-      cmd("notes.rename", { id, title: "mine now" }, { base_versions: [{ kind: "note", id, version: 9 }] }),
+      cmd(
+        "notes.rename",
+        { id, title: "mine now" },
+        { base_versions: [{ kind: "note", id, version: 1 }] },
+      ),
+      cmd(
+        "notes.rename",
+        { id, title: "mine now" },
+        { base_versions: [{ kind: "note", id, version: 9 }] },
+      ),
       cmd("notes.create", { id, title: "overwrite" }),
       cmd("notes.delete", { id }),
     ];

@@ -24,7 +24,12 @@ export interface ConformanceOptions {
 }
 
 /** The per-row visibility checks (#48), for an adapter that skips them until it has the hook. */
-export const VISIBILITY_CHECKS = ["filtered pull", "revoked row", "granted row", "unseen row write"];
+export const VISIBILITY_CHECKS = [
+  "filtered pull",
+  "revoked row",
+  "granted row",
+  "unseen row write",
+];
 
 export interface CheckResult {
   name: string;
@@ -431,7 +436,10 @@ export async function runConformance(
             `a command on a row the caller can't see must be permission_denied, revealing nothing: ${JSON.stringify(r)}`,
           );
         const quiet = await a.pull(scopeA, { since: made!.seq, epoch });
-        expect(quiet.rows.length === 0 && quiet.deleted.length === 0, "a denied write writes nothing");
+        expect(
+          quiet.rows.length === 0 && quiet.deleted.length === 0,
+          "a denied write writes nothing",
+        );
       },
     ],
     [

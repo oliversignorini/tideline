@@ -11,6 +11,7 @@ import type {
   PullResponse,
   PushRequest,
   Receipt,
+  Row,
   RowRef,
   Scope,
   StreamEvent,
@@ -32,9 +33,15 @@ export class CommandError extends Error {
 export interface Tx {
   user: string;
   scope: Scope;
+  /** get, put and delete of a row the caller may not see reject the command with `permission_denied`. */
   get(kind: string, id: string): { version: number; data: Record<string, unknown> } | undefined;
   put(kind: string, id: string, data: Record<string, unknown>): void;
   delete(kind: string, id: string): void;
+  /**
+   * This command changes whether `user` may see the row, beyond what its writes show: logs a
+   * visibility entry for that user alone. Needed when a row stops being visible to them.
+   */
+  visibilityChanged(user: string, kind: string, id: string): void;
 }
 
 export type CommandHandler = (
@@ -49,27 +56,41 @@ export interface ReferenceServerOptions {
   canRead(user: string, scope: Scope): boolean;
   /** The host app's write hook: may this caller push commands to this scope? Handlers still check rows. */
   canWrite(user: string, scope: Scope): boolean;
+  /**
+   * The host app's row hook: may this caller see this row? A deleted row is asked as it was last.
+   * Leave it out and every reader of a scope sees every row.
+   */
+  canSee?(user: string, scope: Scope, row: Row): boolean;
   commands: Record<string, CommandHandler>;
 }
 
 /** What `snapshot` captures and `restore` puts back: one scope's rows, change log, receipts and epoch. */
 export interface ScopeSnapshot {
   epoch: string;
-  log: RowRef[];
+  log: LogEntry[];
   rows: Map<string, StoredRow>;
   /** By command id. Kept with the rows, so a restore forgets the commands it undoes. */
   receipts: Map<string, Receipt>;
 }
 
+/** A change log entry. `for`: a visibility entry, named to that user's pulls alone. */
+export interface LogEntry extends RowRef {
+  for?: string;
+}
+
 interface StoredRow extends RowRef {
   /** null: a tombstone. */
   data: Record<string, unknown> | null;
+  /** A tombstone's data before the delete, for the row hook. */
+  last?: Record<string, unknown>;
 }
 
 export interface ReferenceServer {
   handle(req: Request): Promise<Response>;
   /** Who may see what changed, or the data was replaced: every client of the scope starts over. */
   bumpEpoch(scope: Scope): void;
+  /** The host changed whether `user` may see these rows (a grant): logs a visibility entry for each. */
+  visibilityChanged(scope: Scope, user: string, rows: { kind: string; id: string }[]): void;
   snapshot(scope: Scope): ScopeSnapshot;
   /**
    * Put a scope back as it was, under a new epoch, as protocol.md says a restore must.
@@ -160,6 +181,8 @@ const fail = (status: number, code: ErrorCode, message: string) =>
   Response.json({ error: { code, message } }, { status });
 
 export function createReferenceServer(options: ReferenceServerOptions): ReferenceServer {
+  const sees = (user: string, scope: Scope, { kind, id, version, data, last }: StoredRow) =>
+    options.canSee?.(user, scope, { kind, id, version, data: (data ?? last)! }) ?? true;
   const scopes = new Map<Scope, ScopeSnapshot>();
   // Outside the snapshot, so a restore never hands out an epoch a client already saw.
   const epochCounts = new Map<Scope, number>();
@@ -195,20 +218,29 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     }
   };
 
-  function pull(q: PullQuery): PullResponse {
+  function pull(user: string, q: PullQuery): PullResponse {
     const s = state(q.scope);
     const last = s.log.length;
     const reset = (q.since ?? 0) > 0 && (q.epoch !== s.epoch || q.since! > last);
     const since = reset ? 0 : (q.since ?? 0);
     const page = s.log.slice(since, since + (q.limit ?? 500));
     const seq = since + page.length;
-    const named = new Set(page.map((e) => key(e.kind, e.id)));
+    // Each row the page names, and whether a visibility entry names it to this caller.
+    const named = new Map<string, boolean>();
+    for (const e of page) {
+      if (e.for !== undefined && e.for !== user) continue;
+      const k = key(e.kind, e.id);
+      named.set(k, named.get(k) || e.for === user);
+    }
     const rows: PullResponse["rows"] = [];
     const deleted: PullResponse["deleted"] = [];
-    for (const k of named) {
-      const { kind, id, version, data } = s.rows.get(k)!;
-      if (data) rows.push({ kind, id, version, data });
-      else deleted.push({ kind, id, version });
+    for (const [k, addressed] of named) {
+      const row = s.rows.get(k)!;
+      const { kind, id, version, data } = row;
+      const visible = sees(user, q.scope, row);
+      if (data && visible) rows.push({ kind, id, version, data });
+      // A row this caller can't see is only ever a tombstone when they could have held it.
+      else if (visible || addressed) deleted.push({ kind, id, version });
     }
     return { scope: q.scope, seq, epoch: s.epoch, has_more: seq < last, reset, rows, deleted };
   }
@@ -217,6 +249,13 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     const handler = Object.hasOwn(options.commands, c.name) ? options.commands[c.name] : undefined;
     if (!handler) return { id: c.id, status: "rejected", code: "unknown_command" };
     const s = state(scope);
+    const denied = (): Receipt => ({ id: c.id, status: "rejected", code: "permission_denied" });
+    const unseen = (k: string) => {
+      const row = s.rows.get(k);
+      return !!row && !sees(user, scope, row);
+    };
+    // Before the version check, so a conflict never hands back an unseen row's version.
+    if ((c.base_versions ?? []).some((ref) => unseen(key(ref.kind, ref.id)))) return denied();
     const based = (c.base_versions ?? []).map(
       (ref) => [ref, s.rows.get(key(ref.kind, ref.id))] as const,
     );
@@ -228,25 +267,36 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     }
 
     const writes = new Map<string, StoredRow>();
+    const revealed: LogEntry[] = [];
+    const guard = (kind: string, id: string) => {
+      if (unseen(key(kind, id))) throw new CommandError("permission_denied");
+    };
     const tx: Tx = {
       user,
       scope,
       get(kind, id) {
+        guard(kind, id);
         const row = writes.get(key(kind, id)) ?? s.rows.get(key(kind, id));
         return row?.data ? { version: row.version, data: structuredClone(row.data) } : undefined;
       },
       put(kind, id, data) {
+        guard(kind, id);
         const version = (s.rows.get(key(kind, id))?.version ?? 0) + 1;
         writes.set(key(kind, id), { kind, id, version, data: structuredClone(data) });
       },
       delete(kind, id) {
-        if (!tx.get(kind, id)) return;
+        const last = tx.get(kind, id)?.data;
+        if (!last) return;
         writes.set(key(kind, id), {
           kind,
           id,
           version: (s.rows.get(key(kind, id))?.version ?? 0) + 1,
           data: null,
+          last,
         });
+      },
+      visibilityChanged(forUser, kind, id) {
+        revealed.push({ kind, id, version: 0, for: forUser });
       },
     };
     let result: Record<string, unknown> | void;
@@ -263,7 +313,16 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       s.rows.set(k, row);
       s.log.push({ kind: row.kind, id: row.id, version: row.version });
     }
+    logVisibility(s, revealed);
     return { id: c.id, status: "accepted", seq: s.log.length, ...(result && { result }) };
+  }
+
+  /** Visibility entries, at each row's current version; none for a row that never existed. */
+  function logVisibility(s: ScopeSnapshot, entries: LogEntry[]) {
+    for (const e of entries) {
+      const row = s.rows.get(key(e.kind, e.id));
+      if (row) s.log.push({ kind: row.kind, id: row.id, version: row.version, for: e.for });
+    }
   }
 
   function run(user: string, scope: Scope, c: Command, writable: boolean): Receipt {
@@ -334,7 +393,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       const query = parsePullQuery(url.searchParams);
       if (!query) return invalid("pull query");
       if (!options.canRead(user, query.scope)) return forbidden();
-      return Response.json(pull(query));
+      return Response.json(pull(user, query));
     }
 
     if (path === "POST /push") {
@@ -366,6 +425,15 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     bumpEpoch(scope) {
       state(scope).epoch = nextEpoch(scope);
       moved(scope);
+    },
+    visibilityChanged(scope, user, rows) {
+      const s = state(scope);
+      const last = s.log.length;
+      logVisibility(
+        s,
+        rows.map(({ kind, id }) => ({ kind, id, version: 0, for: user })),
+      );
+      if (s.log.length > last) moved(scope);
     },
     snapshot: (scope) => structuredClone(state(scope)),
     restore(scope, snapshot, { keepEpoch = false } = {}) {

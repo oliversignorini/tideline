@@ -119,10 +119,12 @@ describe("conformance", () => {
     [
       "a pull that drops tombstones",
       "tombstones",
+      // The writer's pulls only: other readers' tombstones belong to the revoked row check.
       (s) =>
-        fetcher(
-          s,
-          editPull((b) => (b.deleted = [])),
+        fetcher(s, async (req, res) =>
+          req.headers.get("authorization") === "Bearer ann"
+            ? editPull((b) => (b.deleted = []))(req, res)
+            : res,
         ),
     ],
     [
@@ -299,7 +301,8 @@ describe("conformance", () => {
       "revoked row",
       (s) => async (input, init) => {
         const req = new Request(input, init);
-        const hides = req.url.endsWith("/push") && (await req.clone().text()).includes("notes.hide");
+        const hides =
+          req.url.endsWith("/push") && (await req.clone().text()).includes("notes.hide");
         const res = await s.handle(req);
         if (hides) s.bumpEpoch("a");
         return res;
