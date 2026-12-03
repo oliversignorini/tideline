@@ -66,5 +66,7 @@ describe("vendor", () => {
 
   it("refuses an unknown package", () => {
     expect(() => vendor(fresh(), "vue", "abc123")).toThrow(/unknown package/);
+    for (const name of ["constructor", "__proto__", "toString"])
+      expect(() => vendor(fresh(), name, "abc123")).toThrow(/unknown package/);
   });
 });
