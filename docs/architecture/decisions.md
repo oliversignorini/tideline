@@ -27,12 +27,12 @@ From the 2026-11-30 session with Ollie (Linear design video, sync engine researc
 - **D15. One contract, tested once.** A conformance suite drives any adapter over HTTP. An adapter is done when the suite passes against its demo app. A reference in-memory server in TypeScript passes it too and is what the browser core is tested against.
 - **D16. Out of the first version.** Partial or lazy sync (a scope bootstraps whole), merging concurrent text edits, undo/redo. Laravel, Supabase, Vue bindings and the Expo SQLite storage driver wait for milestone 4.
 - **D17. Collection definitions.** An app defines each collection's row data once, `{ note: collection<Note>() }`, a type-only definition with no runtime check (the server owns validation). It types `ApplierTx`, so an applier writes what the definition says, and `createTideline({ collections, appliers })` derives the React hooks' types from the same objects the app opens the client with. `openClient` takes the definitions too, and the `Provider` refuses a client opened without a collection the hooks are typed by.
+- **D18. Publishing.** The engine ships as public, versioned packages: `@tideline/protocol`, `@tideline/client`, `@tideline/react` and `@tideline/drizzle` on npm, and `tideline-django` on PyPI. Each later adapter publishes to its own ecosystem's registry (Laravel: Packagist). The app-side glue (the route or mount, the hooks file, the provider, the first migration) is scaffolded into the app by `@tideline/cli init` and belongs to the app. Every package shares one version number, and nothing publishes unless the conformance suite passes on the reference server and every adapter. The pilot product is sireline. Until the Publishing milestone lands (`plan.md`), the install guides still copy the sources in with `pnpm vendor`. (Ollie, checkpoint M3)
 
 ## Open
 
 - Per-row visibility (#48): how a row leaves one caller's device when it stops being visible to them. Replaces D9's whole-scope reset for that case once settled.
 - The name `tideline` (Claude's pick).
-- How apps install it: git dependency, a private registry, or copied in like the `@ollie` registry. Until settled, the install guides (`docs/install/`) copy the sources in with `pnpm vendor`: pnpm refuses git subdependencies, and the packages' `workspace:` links don't resolve outside this repo.
-- Which product pilots it and on which screen. sireline is the obvious one; its phone app already runs the same design on SQLite and could converge later.
+- Which sireline screen pilots it (D18). Its phone app already runs the same design on SQLite and could converge later.
 - Partial sync (#50): the size limit for a whole-scope bootstrap, and how rows enter and leave a window. Replaces D16's whole-scope bootstrap once settled.
 - Next + Neon live stream: Postgres LISTEN/NOTIFY against plain polling on serverless hosting.
