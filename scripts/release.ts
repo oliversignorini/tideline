@@ -1,0 +1,130 @@
+// One version for every package (D18). Run from the repo root:
+//   pnpm changeset <args>                 Changesets; after `version`, syncs tideline-django and
+//                                         folds the package changelogs into CHANGELOG.md
+//   node scripts/release.ts check         fails when any package's version differs (in `pnpm lint`)
+//   node scripts/release.ts needs-changeset <base>
+//                                         fails when this branch changes a package without a changeset
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
+
+const repo = resolve(import.meta.dirname, "..");
+// The published JS packages: the fixed group in .changeset/config.json.
+const PACKAGES = [
+  "packages/protocol",
+  "packages/client",
+  "packages/react",
+  "adapters/drizzle",
+  "adapters/supabase",
+];
+const DJANGO = "adapters/django";
+const PY_VERSION = /^version = "([^"]*)"$/m;
+const LOCK_ENTRY = /(name = "tideline-django"\r?\nversion = ")([^"]*)"/;
+
+type Python = { pyproject: string; lock: string };
+
+export function setPythonVersion({ pyproject, lock }: Python, version: string): Python {
+  // shortcut: a semver prerelease (0.2.0-beta.1) is not PEP 440; map it if prereleases are ever cut.
+  return {
+    pyproject: pyproject.replace(PY_VERSION, `version = "${version}"`),
+    lock: lock.replace(LOCK_ENTRY, `$1${version}"`),
+  };
+}
+
+export function versionProblems({ js, pyproject, lock }: Python & { js: Record<string, string> }) {
+  const [first, ...rest] = Object.entries(js);
+  const version = first[1];
+  const problems = rest
+    .filter(([, v]) => v !== version)
+    .map(([name, v]) => `${name} is ${v}, ${first[0]} is ${version}`);
+  const py = PY_VERSION.exec(pyproject)?.[1];
+  if (py !== version) problems.push(`tideline-django is ${py}, ${first[0]} is ${version}`);
+  const locked = LOCK_ENTRY.exec(lock)?.[2];
+  if (locked !== py) problems.push(`uv.lock has tideline-django ${locked}, pyproject has ${py}`);
+  return problems;
+}
+
+// Changesets writes CHANGELOG.md in each package; the repo keeps one, newest version on top.
+export function foldChangelog(root: string, version: string, packages: [string, string][]) {
+  const sections = packages.flatMap(([name, text]) => {
+    const body = text
+      .replace(/^[\s\S]*?^## .*$/m, "")
+      .trim()
+      .replace(/^(#{3,}) /gm, "#$1 ");
+    return body ? [`### ${name}\n\n${body}\n`] : [];
+  });
+  const entry = `## ${version}\n\n${sections.join("\n")}\n`;
+  const at = root.search(/^## /m);
+  return at < 0
+    ? `${root.trimEnd()}\n\n${entry.trimEnd()}\n`
+    : root.slice(0, at) + entry + root.slice(at);
+}
+
+const EXEMPT =
+  /\.md$|\.test\.[cm]?[jt]sx?$|(^|\/)[\w-]+-fixture\/|^adapters\/[^/]+\/(demo|tests)\//;
+
+export function needsChangeset(files: string[]) {
+  if (files.some((f) => /^\.changeset\/[^/]+\.md$/.test(f) && !f.endsWith("README.md")))
+    return false;
+  const roots = [...PACKAGES, DJANGO].map((p) => `${p}/`);
+  return files.some((f) => roots.some((r) => f.startsWith(r)) && !EXEMPT.test(f));
+}
+
+const read = (path: string) => readFileSync(join(repo, path), "utf8");
+const manifest = (dir: string) =>
+  JSON.parse(read(`${dir}/package.json`)) as { name: string; version: string };
+
+function sync() {
+  const version = manifest(PACKAGES[0]).version;
+  const python = setPythonVersion(
+    { pyproject: read(`${DJANGO}/pyproject.toml`), lock: read(`${DJANGO}/uv.lock`) },
+    version,
+  );
+  writeFileSync(join(repo, DJANGO, "pyproject.toml"), python.pyproject);
+  writeFileSync(join(repo, DJANGO, "uv.lock"), python.lock);
+  const logged = PACKAGES.filter((dir) => existsSync(join(repo, dir, "CHANGELOG.md")));
+  if (logged.length === 0) return;
+  const folded = foldChangelog(
+    read("CHANGELOG.md"),
+    version,
+    logged.map((dir) => [manifest(dir).name, read(`${dir}/CHANGELOG.md`)]),
+  );
+  writeFileSync(join(repo, "CHANGELOG.md"), folded);
+  for (const dir of logged) rmSync(join(repo, dir, "CHANGELOG.md"));
+}
+
+const [command, ...args] = process.argv.slice(2);
+if (command === "changeset") {
+  const bin = createRequire(import.meta.url).resolve("@changesets/cli/bin.js");
+  const r = spawnSync(process.execPath, [bin, ...args], { cwd: repo, stdio: "inherit" });
+  if (r.status !== 0) process.exit(r.status ?? 1);
+  if (args[0] === "version") sync();
+} else if (command === "check") {
+  const problems = versionProblems({
+    js: Object.fromEntries(PACKAGES.map((d) => [manifest(d).name, manifest(d).version])),
+    pyproject: read(`${DJANGO}/pyproject.toml`),
+    lock: read(`${DJANGO}/uv.lock`),
+  });
+  for (const p of problems) console.error(`version mismatch: ${p}`);
+  if (problems.length) {
+    console.error(
+      "Every package ships at one version: run `pnpm changeset version`, never edit by hand.",
+    );
+    process.exit(1);
+  }
+} else if (command === "needs-changeset") {
+  const files = execFileSync("git", ["diff", "--name-only", `${args[0]}...HEAD`], {
+    cwd: repo,
+    encoding: "utf8",
+  })
+    .split("\n")
+    .filter(Boolean);
+  if (needsChangeset(files)) {
+    console.error("This branch changes a package but adds no changeset: run `pnpm changeset`.");
+    process.exit(1);
+  }
+} else if (command) {
+  console.error(`unknown command: ${command}`);
+  process.exit(1);
+}
