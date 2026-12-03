@@ -74,6 +74,8 @@ Mount the API in both URLconfs at the same path, `apps/api/config/urls.py` (befo
 ```python
 from tideline_django.api import api as tideline_api
 
+# ...
+
 urlpatterns = [
     # ...
     path("api/v1/tideline/", tideline_api.urls),

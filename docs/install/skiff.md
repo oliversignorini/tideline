@@ -617,7 +617,14 @@ A note the browser made is on the list before the server has it, and its page wo
    await expect(page.getByRole('button', { name: 'Mark draft' })).toBeVisible()
 ```
 
-In `app/(app)/notes/actions.ts`, delete `createNoteAction` and `CreateNoteState`, and the imports only they used (`createNoteSchema`, `createNote`). The list no longer pages: a scope syncs whole (D16).
+In `app/(app)/notes/actions.ts`, delete `createNoteAction` and `CreateNoteState`, and the imports only they used. The list no longer pages: a scope syncs whole (D16).
+
+```diff
+-import { createNoteSchema, noteStatusSchema } from '@/lib/notes/schemas'
+-import { createNote, updateNote } from '@/lib/notes/service'
++import { noteStatusSchema } from '@/lib/notes/schemas'
++import { updateNote } from '@/lib/notes/service'
+```
 
 The browser's copy needs IndexedDB and Web Locks, so the page must be a secure context: `https`, or `localhost` in development. Anywhere else the copy does not open and the page says why.
 
