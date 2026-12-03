@@ -6,6 +6,7 @@ use App\Notes;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Testing\TestResponse;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tideline\Laravel\Pull;
@@ -14,7 +15,7 @@ use Tideline\Laravel\Tideline;
 /** `GET {base}/pull`, ported from adapters/django/tests/test_pull.py (docs/protocol.md, "Pull"). */
 final class PullTest extends TestCase
 {
-    private function pull(string $scope = 'a', ?string $user = 'ann', array $query = []): \Illuminate\Testing\TestResponse
+    private function pull(string $scope = 'a', ?string $user = 'ann', array $query = []): TestResponse
     {
         return $this->getJson('/tideline/pull?'.http_build_query(['scope' => $scope, ...$query]), self::bearer($user));
     }

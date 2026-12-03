@@ -89,7 +89,20 @@ final class SyncController
             self::mayRead($user, $scope);
         }
 
-        return new StreamedResponse(fn () => self::events(array_values(array_unique($scopes))), 200, [
+        return new StreamedResponse(function () use ($scopes): void {
+            set_time_limit(0);
+            // A buffer that can't be removed (zlib.output_compression) stays; flush() still sends.
+            while (ob_get_level() > 0 && @ob_end_flush()) {
+            }
+            self::events(array_values(array_unique($scopes)), function (string $frame): void {
+                echo $frame;
+                flush();
+            }, function (): bool {
+                sleep(self::STREAM_POLL_SECONDS);
+
+                return connection_aborted() === 0;
+            });
+        }, 200, [
             'Content-Type' => 'text/event-stream',
             'Cache-Control' => 'no-cache',
             // Tells a reverse proxy not to buffer it (keel's footgun 2).
@@ -98,42 +111,39 @@ final class SyncController
     }
 
     /**
-     * The SSE body: one `seq` event per scope on open, then one each time a scope's position
-     * moves, and a `: ping` when quiet. Ends when the client goes: PHP stops the script at the
-     * first write that fails.
+     * @internal The SSE body: one `seq` event per scope on open, then one each time a scope's
+     * position moves, and a `: ping` when quiet. `$wait` sleeps one poll and answers whether the
+     * client is still there: PHP only sees it gone at the first write that fails.
      *
      * shortcut: reads every scope's position once a second, and holds a PHP worker and a DB
      * connection for the stream's whole life (keel's footgun 1); serve it from its own worker pool, or move to
      * Redis pub/sub under Octane, when many tabs stay open.
+     *
+     * @param  list<string>  $scopes
+     * @param  callable(string): void  $send
+     * @param  callable(): bool  $wait
      */
-    private static function events(array $scopes): void
+    public static function events(array $scopes, callable $send, callable $wait): void
     {
-        set_time_limit(0);
-        // A buffer that can't be removed (zlib.output_compression) stays; flush() still sends.
-        while (ob_get_level() > 0 && @ob_end_flush()) {
-        }
-        $send = function (string $frame): void {
-            echo $frame;
-            flush();
-        };
         $send(": connected\n\n");
         $sent = [];
-        $wrote = time();
-        while (! connection_aborted()) {
+        $quiet = 0;
+        do {
+            $moved = false;
             foreach ($scopes as $scope) {
                 [$seq, $epoch] = Pull::position($scope);
                 if (($sent[$scope] ?? null) !== [$seq, $epoch]) {
                     $sent[$scope] = [$seq, $epoch];
-                    $send('event: seq'."\n".'data: '.json_encode(['scope' => $scope, 'seq' => $seq, 'epoch' => $epoch])."\n\n");
-                    $wrote = time();
+                    $send("event: seq\ndata: ".json_encode(['scope' => $scope, 'seq' => $seq, 'epoch' => $epoch])."\n\n");
+                    $moved = true;
                 }
             }
-            if (time() - $wrote >= self::HEARTBEAT_SECONDS) {
+            $quiet = $moved ? 0 : $quiet + 1;
+            if ($quiet >= self::HEARTBEAT_SECONDS / self::STREAM_POLL_SECONDS) {
                 $send(": ping\n\n");
-                $wrote = time();
+                $quiet = 0;
             }
-            sleep(self::STREAM_POLL_SECONDS);
-        }
+        } while ($wait());
     }
 
     /** The push's commands, checked against protocol.schema.json, or null when malformed. */

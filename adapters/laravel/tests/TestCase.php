@@ -3,9 +3,11 @@
 namespace Tideline\Laravel\Tests;
 
 use App\Providers\AppServiceProvider;
+use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Orchestra\Testbench\TestCase as Testbench;
+use Symfony\Component\HttpFoundation\Response;
 use Tideline\Laravel\Tideline;
 use Tideline\Laravel\TidelineServiceProvider;
 
@@ -38,12 +40,11 @@ abstract class TestCase extends Testbench
         $router->prefix('tideline')->group(fn () => Tideline::routes());
     }
 
-    /** Each request signs in afresh: the guard would keep the last request's user. */
-    public function call($method, $uri, $parameters = [], $cookies = [], $files = [], $server = [], $content = null)
+    protected function setUp(): void
     {
-        $this->app['auth']->forgetGuards();
-
-        return parent::call($method, $uri, $parameters, $cookies, $files, $server, $content);
+        parent::setUp();
+        // Each request signs in afresh: the guard would keep the last request's user.
+        $this->app['events']->listen(RequestHandled::class, fn () => $this->app['auth']->forgetGuards());
     }
 
     protected static function uuid(): string
@@ -51,7 +52,7 @@ abstract class TestCase extends Testbench
         return (string) Str::uuid7();
     }
 
-    /** @param  TestResponse<\Symfony\Component\HttpFoundation\Response>  $response */
+    /** @param  TestResponse<Response>  $response */
     protected static function error(TestResponse $response): array
     {
         return [$response->status(), $response->json('error.code')];

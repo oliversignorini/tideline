@@ -10,6 +10,7 @@ export default [
       "**/node_modules/**",
       "**/coverage/**",
       "**/.next/**",
+      "**/vendor/**",
       "adapters/django/**",
     ],
   },

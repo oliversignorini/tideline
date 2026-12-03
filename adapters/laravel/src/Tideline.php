@@ -12,7 +12,9 @@ use Tideline\Laravel\Http\SyncController;
  *
  * - `Tideline::rows($kind, fn (string $scope, array $ids): iterable)`: the live rows of one
  *   kind among `$ids`, each `['id' => …, 'version' => …, 'data' => […]]`. An id it leaves out
- *   was deleted.
+ *   was deleted. Ids compare case-insensitively: `$ids` holds each id in lower and upper case,
+ *   so `whereIn('id', $ids)` finds a row however the host stores it, and the id it returns
+ *   may be in either case (stored ids mixing cases within one id are not found).
  * - `Tideline::command($name, fn ($user, string $scope, array $args): ?array)`: the command
  *   registry. `$args` is the JSON object as an array; objects nested in it stay `stdClass`.
  *   A handler writes through the host's services (each calling `recordChange`) and throws
@@ -90,10 +92,25 @@ final class Tideline
         DB::statement(self::BUMP_EPOCH, [$scope]);
     }
 
-    /** @internal @return iterable<array{id: string, version: int, data: mixed}> */
-    public static function liveRows(string $kind, string $scope, array $ids): iterable
+    /**
+     * @internal The live rows of `$kind` among `$ids`, keyed by lower-case id: the change log
+     * and the wire use lower case, the host may store either.
+     *
+     * @param  list<string>  $ids
+     * @return array<string, array{id: string, version: int, data: mixed}>
+     */
+    public static function liveRows(string $kind, string $scope, array $ids): array
     {
-        return isset(self::$rows[$kind]) ? (self::$rows[$kind])($scope, $ids) : [];
+        if (! isset(self::$rows[$kind]) || $ids === []) {
+            return [];
+        }
+        $ids = array_map('strtolower', $ids);
+        $live = [];
+        foreach ((self::$rows[$kind])($scope, array_values(array_unique([...$ids, ...array_map('strtoupper', $ids)]))) as $row) {
+            $live[strtolower((string) $row['id'])] = $row;
+        }
+
+        return $live;
     }
 
     /** @internal */

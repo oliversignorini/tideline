@@ -61,10 +61,7 @@ final class Pull
         $deleted = [];
         foreach ($named as $kind => $ids) {
             $ids = array_map('strval', array_keys($ids));
-            $live = [];
-            foreach (Tideline::liveRows($kind, $scope, $ids) as $row) {
-                $live[strtolower((string) $row['id'])] = $row;
-            }
+            $live = Tideline::liveRows($kind, $scope, $ids);
             // A tombstone takes the delete's version, which may lie past this page.
             $goneIds = array_values(array_diff($ids, array_map('strval', array_keys($live))));
             $gone = $goneIds === [] ? [] : self::log($scope)->where('kind', $kind)->whereIn('object_id', $goneIds)

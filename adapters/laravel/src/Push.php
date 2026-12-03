@@ -120,8 +120,8 @@ final class Push
         $current = [];
         foreach (array_unique(array_column($baseVersions, 'kind')) as $kind) {
             $ids = array_column(array_filter($baseVersions, fn ($ref) => $ref['kind'] === $kind), 'id');
-            foreach (Tideline::liveRows($kind, $scope, $ids) as $row) {
-                $current[$kind.'/'.strtolower((string) $row['id'])] = (int) $row['version'];
+            foreach (Tideline::liveRows($kind, $scope, $ids) as $id => $row) {
+                $current[$kind.'/'.$id] = (int) $row['version'];
             }
         }
         $moved = false;
