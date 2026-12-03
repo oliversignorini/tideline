@@ -444,13 +444,13 @@ export async function openSync({
     streamTimer = setTimeout(() => void listen(), retryDelay(streamAttempt++));
   }
 
-  // A background sync (poll, stream poke, a queued command) waits until no round runs and gives
-  // way to the last one's failure backoff. It never queues behind a round through `next`: that
-  // one starts as soon as the round fails, clearing `timer`, so the backoff would be skipped.
+  // A background sync (poll, stream poke, a queued command) waits for the round in flight and
+  // gives way to its failure backoff. A round begun since then covers it, so it never queues
+  // behind one through `next`: that would start as the round fails and skip the backoff.
   const kick = () =>
     void (async () => {
-      while (running) await running.catch(() => {});
-      if (!timer) await sync();
+      await running?.catch(() => {});
+      if (!running && !timer) await sync();
     })().catch(() => {});
   const unsubscribe = network.subscribe(() => {
     report();
