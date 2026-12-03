@@ -36,7 +36,7 @@ function killTree(child: ChildProcess) {
 /** The Django demo under uvicorn, as `adapters/django/tests/test_conformance.py` serves it. */
 async function django(): Promise<Backend> {
   const dir = mkdtempSync(join(tmpdir(), "tideline-django-"));
-  const env = { ...process.env, TIDELINE_DEMO_DB: join(dir, "demo.sqlite3") };
+  const env: NodeJS.ProcessEnv = { ...process.env, TIDELINE_DEMO_DB: join(dir, "demo.sqlite3") };
   delete env.TIDELINE_REDIS_URL;
   const uv = (...args: string[]) => ["run", "--frozen", "--directory", djangoDir, ...args];
   const migrate = spawnSync("uv", uv("python", "manage.py", "migrate"), { env, encoding: "utf8" });
@@ -48,10 +48,11 @@ async function django(): Promise<Backend> {
     { env, detached: process.platform !== "win32", stdio: "ignore" },
   );
   const url = `http://127.0.0.1:${port}/tideline`;
+  // Any answer means it serves: Django checks the query before the user.
   for (let up = false; !up;) {
     if (server.exitCode !== null) throw new Error("uvicorn exited");
     up = await fetch(`${url}/pull`).then(
-      (r) => r.status === 401,
+      () => true,
       () => false,
     );
     if (!up) await new Promise((r) => setTimeout(r, 300));

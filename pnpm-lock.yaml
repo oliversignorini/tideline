@@ -268,6 +268,9 @@ importers:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
     devDependencies:
+      '@tideline/drizzle-demo':
+        specifier: workspace:*
+        version: link:../adapters/drizzle/demo
       '@tideline/protocol':
         specifier: workspace:*
         version: link:../packages/protocol
