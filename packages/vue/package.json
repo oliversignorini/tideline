@@ -11,7 +11,7 @@
   "type": "module",
   "sideEffects": false,
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22"
   },
   "exports": "./src/index.ts",
   "files": [
@@ -28,7 +28,6 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "prepack": "pnpm build",
     "typecheck": "tsc",
     "test": "vitest run"
   },
