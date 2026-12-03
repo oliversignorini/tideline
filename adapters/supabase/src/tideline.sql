@@ -238,6 +238,41 @@ begin
 end
 $$;
 
+/** A push's claims, finishes and releases in one request each: `tideline_claim` per id, in order. */
+create function public.tideline_claim_all(p_commands uuid[], p_scope text, p_stale_after interval default '10 minutes')
+returns json
+language sql
+security definer
+set search_path = ''
+as $$
+  select coalesce(json_agg(public.tideline_claim(u.c, p_scope, p_stale_after) order by u.n), '[]')
+  from unnest(p_commands) with ordinality u(c, n)
+$$;
+
+/** `[{command, token, receipt}]` → each `tideline_finish`'s answer, in order. */
+create function public.tideline_finish_all(p_settle json)
+returns json
+language sql
+security definer
+set search_path = ''
+as $$
+  select coalesce(json_agg(public.tideline_finish(
+      (u.s ->> 'command')::uuid, (u.s ->> 'token')::uuid, u.s -> 'receipt') order by u.n), '[]')
+  from json_array_elements(p_settle) with ordinality u(s, n)
+$$;
+
+/** `[{command, token}]` → each `tideline_release`'s answer, in order. */
+create function public.tideline_release_all(p_claims json)
+returns json
+language sql
+security definer
+set search_path = ''
+as $$
+  select coalesce(json_agg(public.tideline_release(
+      (u.s ->> 'command')::uuid, (u.s ->> 'token')::uuid) order by u.n), '[]')
+  from json_array_elements(p_claims) with ordinality u(s, n)
+$$;
+
 /** A command id's receipt without claiming it: its first, `command_id_in_use`, or null. */
 create function public.tideline_receipt(p_command uuid, p_scope text)
 returns json
@@ -347,6 +382,9 @@ revoke execute on function
   public.tideline_finish(uuid, uuid, json),
   public.tideline_claim(uuid, text, interval),
   public.tideline_release(uuid, uuid),
+  public.tideline_claim_all(uuid[], text, interval),
+  public.tideline_finish_all(json),
+  public.tideline_release_all(json),
   public.tideline_receipt(uuid, text),
   public.tideline_versions(text, json),
   public.tideline_pull(text, bigint, text, integer),
@@ -354,9 +392,9 @@ revoke execute on function
   public.tideline_bump_epoch(text)
   from public, anon, authenticated;
 grant execute on function
-  public.tideline_finish(uuid, uuid, json),
-  public.tideline_claim(uuid, text, interval),
-  public.tideline_release(uuid, uuid),
+  public.tideline_claim_all(uuid[], text, interval),
+  public.tideline_finish_all(json),
+  public.tideline_release_all(json),
   public.tideline_receipt(uuid, text),
   public.tideline_versions(text, json),
   public.tideline_pull(text, bigint, text, integer),
