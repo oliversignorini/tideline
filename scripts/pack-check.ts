@@ -1,0 +1,196 @@
+// `pnpm pack:check`: builds and packs every published package, then installs the tarballs into a
+// scratch app outside the workspace (no workspace links, no transpilePackages) and proves each
+// public entry point imports and typechecks. Same for the Django wheel, in a fresh venv.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const repo = resolve(import.meta.dirname, "..");
+const PACKAGES = ["packages/protocol", "packages/client", "packages/react", "adapters/drizzle"];
+const ENTRIES = [
+  "@tideline/protocol",
+  "@tideline/protocol/server",
+  "@tideline/protocol/demo",
+  "@tideline/protocol/conformance",
+  "@tideline/client",
+  "@tideline/react",
+  "@tideline/drizzle",
+  "@tideline/drizzle/schema",
+];
+// Allowed in a tarball besides dist: npm always adds these.
+const ALWAYS = /^(package\.json|README(\.md)?|LICENSE(\.md)?)$/i;
+const TEST = /\.(test|spec)\.[cm]?[jt]sx?$|\.test\.d\.ts$/;
+
+const scratch = mkdtempSync(join(tmpdir(), "tideline-pack-check-"));
+const failures: string[] = [];
+const check = (ok: unknown, what: string) => ok || failures.push(what);
+
+function run(cmd: string, cwd: string, capture = false): string {
+  console.log(`$ ${cmd}`);
+  // shell: pnpm, npm and uv are .cmd shims on Windows.
+  const r = spawnSync(cmd, {
+    cwd,
+    shell: true,
+    encoding: "utf8",
+    stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+  });
+  if (r.status !== 0) throw new Error(`failed (exit ${r.status}): ${cmd}`);
+  return r.stdout ?? "";
+}
+const q = (path: string) => JSON.stringify(path);
+const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+
+// 1. Build and pack.
+run(`pnpm ${PACKAGES.map((p) => `--filter ./${p}`).join(" ")} run build`, repo);
+const tarballs = join(scratch, "tarballs");
+mkdirSync(tarballs);
+const deps: Record<string, string> = {};
+for (const dir of PACKAGES) {
+  const out = run(`pnpm pack --json --pack-destination ${q(tarballs)}`, join(repo, dir), true);
+  const packed = JSON.parse(out.slice(out.indexOf("{"))) as {
+    name: string;
+    filename: string;
+    files: { path: string }[];
+  };
+  deps[packed.name] = `file:${resolve(tarballs, packed.filename).replaceAll("\\", "/")}`;
+  for (const { path } of packed.files) {
+    check(path.startsWith("dist/") || ALWAYS.test(path), `${packed.name}: ${path} is outside dist`);
+    check(!TEST.test(path), `${packed.name}: ships the test ${path}`);
+  }
+}
+
+// 2. A scratch app with no workspace: real installs from the tarballs.
+const devVersion = (dir: string, name: string) => {
+  const m = json(join(repo, dir, "package.json"));
+  return (m.devDependencies?.[name] ?? m.dependencies?.[name]) as string;
+};
+const app = join(scratch, "app");
+mkdirSync(app);
+writeFileSync(
+  join(app, "package.json"),
+  JSON.stringify(
+    {
+      name: "pack-check-app",
+      private: true,
+      type: "module",
+      dependencies: {
+        ...deps,
+        react: devVersion("packages/react", "react"),
+        "drizzle-orm": devVersion("adapters/drizzle", "drizzle-orm"),
+        pg: devVersion("adapters/drizzle", "pg"),
+      },
+      devDependencies: {
+        typescript: devVersion(".", "typescript"),
+        "@types/node": devVersion(".", "@types/node"),
+        "@types/react": devVersion("packages/react", "@types/react"),
+        "@types/pg": devVersion("adapters/drizzle", "@types/pg"),
+      },
+      // The tarballs depend on each other by version; point those at the tarballs too.
+      overrides: Object.fromEntries(Object.keys(deps).map((name) => [name, `$${name}`])),
+    },
+    null,
+    2,
+  ),
+);
+writeFileSync(
+  join(app, "tsconfig.json"),
+  JSON.stringify({
+    compilerOptions: {
+      strict: true,
+      module: "nodenext",
+      target: "ES2022",
+      lib: ["ES2022", "DOM"],
+      types: ["node"],
+      noEmit: true,
+      allowImportingTsExtensions: true,
+      // Our .d.ts files must be valid on their own: a broken import in them would otherwise be `any`.
+      skipLibCheck: false,
+    },
+    include: ["smoke.ts"],
+  }),
+);
+writeFileSync(
+  join(app, "smoke.ts"),
+  [
+    ...ENTRIES.map((e, i) => `import * as m${i} from ${q(e)};`),
+    `const entries: Record<string, object> = { ${ENTRIES.map((e, i) => `${q(e)}: m${i}`).join(", ")} };`,
+    `for (const [name, m] of Object.entries(entries))`,
+    `  if (Object.keys(m).length === 0) throw new Error(name + " exports nothing");`,
+    // A few typed uses, so the declarations are exercised and not just resolved.
+    `const run: (url: string) => Promise<{ name: string }[]> = m3.runConformance;`,
+    `const id: string = m0.schema.$id;`,
+    `void run; void id; void m6.recordChange; void m7.tidelineChanges; void m5.createTideline;`,
+    `console.log("imported", Object.keys(entries).length, "entry points");`,
+  ].join("\n"),
+);
+run("npm install --no-audit --no-fund", app);
+for (const name of Object.keys(deps)) {
+  const manifest = readFileSync(join(app, "node_modules", name, "package.json"), "utf8");
+  check(!/\bsrc\//.test(manifest), `${name}: published manifest points into src`);
+  check(!manifest.includes("workspace:"), `${name}: published manifest keeps a workspace: range`);
+  check(!("private" in JSON.parse(manifest)), `${name}: published manifest is private`);
+}
+run("npx tsc -p .", app);
+run("node smoke.ts", app);
+
+// 3. The Django wheel and sdist, then a fresh venv that installs the wheel and migrates.
+const django = join(repo, "adapters/django");
+const py = join(scratch, "py");
+run(`uv build --out-dir ${q(py)}`, django);
+const wheel = readdirSync(py).find((f) => f.endsWith(".whl"));
+const sdist = readdirSync(py).find((f) => f.endsWith(".tar.gz"));
+check(wheel && sdist, "uv build made no wheel or no sdist");
+const venv = join(scratch, "venv");
+run(`uv venv --no-project ${q(venv)}`, scratch);
+const python = join(venv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+run(`uv pip install --python ${q(python)} ${q(join(py, wheel!))}`, scratch);
+writeFileSync(
+  join(scratch, "check_wheel.py"),
+  `import sys, tarfile, zipfile
+from pathlib import Path
+
+wheel, sdist, db = sys.argv[1:4]
+failures = []
+for label, names in (
+    ("wheel", zipfile.ZipFile(wheel).namelist()),
+    ("sdist", tarfile.open(sdist).getnames()),
+):
+    if not any(n.endswith("tideline_django/migrations/0001_initial.py") for n in names):
+        failures.append(f"{label}: no migrations")
+    for n in names:
+        parts = Path(n).parts
+        if "tests" in parts or "demo" in parts or Path(n).name.startswith("test_"):
+            failures.append(f"{label}: ships {n}")
+
+import django
+from django.conf import settings
+
+settings.configure(
+    INSTALLED_APPS=["tideline_django"],
+    DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": db}},
+)
+django.setup()
+import tideline_django  # noqa: F401
+from django.core.management import call_command
+from django.db import connection
+
+call_command("migrate", verbosity=0)
+tables = connection.introspection.table_names()
+if not [t for t in tables if t.startswith("tideline_")]:
+    failures.append(f"migrate made no tideline tables: {tables}")
+print("\\n".join(failures) or f"wheel ok: {sorted(t for t in tables if t.startswith('tideline_'))}")
+sys.exit(1 if failures else 0)
+`,
+);
+// -I: isolated, so nothing from the repo or the cwd shadows the installed wheel.
+run(
+  `${q(python)} -I ${q(join(scratch, "check_wheel.py"))} ${q(join(py, wheel!))} ${q(join(py, sdist!))} ${q(join(scratch, "db.sqlite3"))}`,
+  scratch,
+);
+
+if (failures.length) {
+  console.error(`\npack:check failed:\n- ${failures.join("\n- ")}`);
+  process.exit(1);
+}
+console.log(`\npack:check passed (scratch: ${scratch})`);
