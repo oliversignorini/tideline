@@ -1,10 +1,10 @@
-export { openIndexedDbStorage } from "./storage";
-export type { Storage, StorageOp, StoreName } from "./storage";
-export { openSqliteStorage } from "./sqlite";
-export type { SqliteDatabase } from "./sqlite";
-export { openLocalStore } from "./store";
-export type { Collection, LocalStore, Pending } from "./store";
-export { collection, openCommands } from "./commands";
+export { openIndexedDbStorage } from "./storage.ts";
+export type { Storage, StorageOp, StoreName } from "./storage.ts";
+export { openSqliteStorage } from "./sqlite.ts";
+export type { SqliteDatabase } from "./sqlite.ts";
+export { openLocalStore } from "./store.ts";
+export type { Collection, LocalStore, Pending } from "./store.ts";
+export { collection, openCommands } from "./commands.ts";
 export type {
   AnyApplier,
   Applier,
@@ -13,7 +13,7 @@ export type {
   Collections,
   Commands,
   DataOf,
-} from "./commands";
+} from "./commands.ts";
 export {
   acknowledge,
   applyReceipts,
@@ -24,9 +24,9 @@ export {
   reject,
   sendable,
   supersede,
-} from "./outbox";
-export type { Outbox, OutboxEntry } from "./outbox";
-export { openSync, SyncError } from "./sync";
-export type { Network, Sync, SyncStatus } from "./sync";
-export { openClient } from "./tabs";
-export type { Client } from "./tabs";
+} from "./outbox.ts";
+export type { Outbox, OutboxEntry } from "./outbox.ts";
+export { openSync, SyncError } from "./sync.ts";
+export type { Network, Sync, SyncStatus } from "./sync.ts";
+export { openClient } from "./tabs.ts";
+export type { Client } from "./tabs.ts";

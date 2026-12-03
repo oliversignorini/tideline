@@ -12,12 +12,26 @@ export interface ConformanceOptions {
   authB?: string;
   /** Reads both scopes and may write neither. */
   authReader?: string;
+  /** A second user who reads and writes scopeA, so two writers of one scope can see different rows. */
+  authA2?: string;
   /** User A reads and writes scopeA, not scopeB; user B reads and writes scopeB, not scopeA. */
   scopeA?: string;
   scopeB?: string;
   /** How long to wait for a stream event. */
   streamTimeoutMs?: number;
+  /** Checks not to run, by name: for an adapter that does not implement them yet. Listed by the CLI. */
+  skip?: string[];
+  /** The demo has `notes.rename_pair`: also run the checks for commands over several requests. */
+  severalRequests?: boolean;
 }
+
+/** The per-row visibility checks (#48), for an adapter that skips them until it has the hook. */
+export const VISIBILITY_CHECKS = [
+  "filtered pull",
+  "revoked row",
+  "granted row",
+  "unseen row write",
+];
 
 export interface CheckResult {
   name: string;
@@ -50,9 +64,12 @@ export async function runConformance(
     authA = "Bearer ann",
     authB = "Bearer bob",
     authReader = "Bearer cat",
+    authA2 = "Bearer dan",
     scopeA = "a",
     scopeB = "b",
     streamTimeoutMs = 5000,
+    skip = [],
+    severalRequests = false,
   } = options;
   const base = baseUrl.replace(/\/$/, "");
 
@@ -90,12 +107,15 @@ export async function runConformance(
   const a = client(authA);
   const b = client(authB);
   const reader = client(authReader);
+  const a2 = client(authA2);
 
-  const create = (title: string): Command => ({
+  const create = (title: string, priv = false): Command => ({
     id: uuid(),
     name: "notes.create",
-    args: { id: uuid(), title },
+    args: { id: uuid(), title, ...(priv && { private: true }) },
   });
+  const hide = (id: string): Command => ({ id: uuid(), name: "notes.hide", args: { id } });
+  const show = (id: string): Command => ({ id: uuid(), name: "notes.show", args: { id } });
   const rename = (id: string, title: string, base_versions?: RowRef[]): Command => ({
     id: uuid(),
     name: "notes.rename",
@@ -114,6 +134,19 @@ export async function runConformance(
   const epochOf = async (scope: string) =>
     (await (scope === scopeA ? a : b).pull(scope, { limit: 1 })).epoch;
   const ids = (refs: RowRef[]) => refs.map((r) => r.id);
+  /** Every page of a scope after `since`, as one: the rows and tombstones it named. */
+  async function drain(c: ReturnType<typeof client>, scope: string, since: number, epoch: string) {
+    const all = { seq: since, rows: [] as string[], deleted: [] as string[] };
+    for (let pages = 1; ; pages++) {
+      expect(pages <= MAX_PAGES, `still has_more after ${MAX_PAGES} pages`);
+      const page = await c.pull(scope, { since: all.seq, epoch, limit: MAX_PULL_LIMIT });
+      expect(!page.reset, "a pull in the current epoch must not reset");
+      all.seq = page.seq;
+      all.rows.push(...ids(page.rows));
+      all.deleted.push(...ids(page.deleted));
+      if (!page.has_more) return all;
+    }
+  }
 
   async function expectError(res: Response, status: number, code: string) {
     if (res.status !== status) await res.body?.cancel();
@@ -320,6 +353,104 @@ export async function runConformance(
       },
     ],
     [
+      "filtered pull",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [anchor] = await commit(scopeA, create("anchor"));
+        const [mine, open] = [create("ann's only", true), create("everyone's")];
+        await commit(scopeA, mine, open);
+        for (const [who, c] of [
+          ["the other writer", a2],
+          ["the reader", reader],
+        ] as const) {
+          const page = await drain(c, scopeA, anchor!.seq, epoch);
+          expect(page.rows.includes(noteId(open)), `${who} must get the rows they may see`);
+          expect(
+            !page.rows.includes(noteId(mine)) && !page.deleted.includes(noteId(mine)),
+            `${who} must get nothing about a row they may not see, not even a tombstone`,
+          );
+        }
+        const own = await drain(a, scopeA, anchor!.seq, epoch);
+        expect(own.rows.includes(noteId(mine)), "a private row must reach the user who may see it");
+      },
+    ],
+    [
+      "revoked row",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const note = create("shared, then hidden");
+        const [made] = await commit(scopeA, note);
+        const before = await drain(a2, scopeA, made!.seq - 1, epoch);
+        expect(before.rows.includes(noteId(note)), "the other writer must see a shared row");
+        await commit(scopeA, hide(noteId(note)));
+        for (const [who, c] of [
+          ["the other writer", a2],
+          ["the reader", reader],
+        ] as const) {
+          const after = await drain(c, scopeA, before.seq, epoch);
+          expect(
+            after.deleted.includes(noteId(note)) && !after.rows.includes(noteId(note)),
+            `a row ${who} may no longer see must reach them as a tombstone`,
+          );
+        }
+        const fresh = await drain(a2, scopeA, 0, epoch);
+        expect(
+          !fresh.rows.includes(noteId(note)) && !fresh.deleted.includes(noteId(note)),
+          "a bootstrap after a revoke carries nothing about the row, not even a tombstone",
+        );
+        const kept = await drain(a, scopeA, before.seq, epoch);
+        expect(
+          kept.rows.includes(noteId(note)) && !kept.deleted.includes(noteId(note)),
+          "the user who still sees the row must keep it",
+        );
+      },
+    ],
+    [
+      "granted row",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const note = create("hidden, then shared", true);
+        const [made] = await commit(scopeA, note);
+        const before = await drain(a2, scopeA, made!.seq - 1, epoch);
+        expect(!before.rows.includes(noteId(note)), "the other writer must not see a private row");
+        await commit(scopeA, show(noteId(note)));
+        for (const [who, c] of [
+          ["the other writer", a2],
+          ["the reader", reader],
+        ] as const) {
+          const after = await drain(c, scopeA, before.seq, epoch);
+          expect(after.rows.includes(noteId(note)), `a row granted later must reach ${who}`);
+        }
+      },
+    ],
+    [
+      "unseen row write",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const note = create("ann's only", true);
+        const id = noteId(note);
+        const [made] = await commit(scopeA, note);
+        const attempts = [
+          rename(id, "taken over"),
+          rename(id, "taken over", [{ kind: "note", id, version: 1 }]),
+          rename(id, "taken over", [{ kind: "note", id, version: 7 }]),
+          { ...create("overwrite"), args: { id, title: "overwrite" } },
+          show(id),
+          del(id),
+        ];
+        for (const r of await a2.push(scopeA, attempts))
+          expect(
+            r.status === "rejected" && r.code === "permission_denied" && !("result" in r),
+            `a command on a row the caller can't see must be permission_denied, revealing nothing: ${JSON.stringify(r)}`,
+          );
+        const quiet = await a.pull(scopeA, { since: made!.seq, epoch });
+        expect(
+          quiet.rows.length === 0 && quiet.deleted.length === 0,
+          "a denied write writes nothing",
+        );
+      },
+    ],
+    [
       "batch too large",
       async () => {
         const many = Array.from({ length: MAX_PUSH_COMMANDS + 1 }, () => create("many"));
@@ -399,8 +530,82 @@ export async function runConformance(
     ],
   ];
 
+  // docs/protocol.md, "Commands over several requests": what an adapter whose command writes in
+  // several requests still guarantees. One that writes a command in one transaction passes too.
+  const pair = (ids: string[], title: string, base_versions?: RowRef[], stop = false): Command => ({
+    id: uuid(),
+    name: "notes.rename_pair",
+    args: { ids, title, ...(stop && { stop: true }) },
+    ...(base_versions && { base_versions }),
+  });
+  /** Two new notes at version 1, and the seq after them. */
+  const twoNotes = async () => {
+    const notes = [create("one"), create("two")];
+    const [, r] = await commit(scopeA, ...notes);
+    return { ids: notes.map(noteId), seq: r!.seq };
+  };
+  const v1 = (ids: string[]) => ids.map((id) => ({ kind: "note", id, version: 1 }));
+  if (severalRequests)
+    checks.push(
+      [
+        "several requests: own writes",
+        async () => {
+          const epoch = await epochOf(scopeA);
+          const { ids, seq } = await twoNotes();
+          // Its second write meets the first note moved, by this command only: no conflict.
+          await commit(scopeA, pair(ids, "both", v1(ids)));
+          const page = await a.pull(scopeA, { since: seq, epoch });
+          expect(
+            same(
+              page.rows.map((r) => [r.id, r.version, r.data.title]).sort(),
+              ids.map((id) => [id, 2, "both"]).sort(),
+            ),
+            "a command's own earlier write must not conflict with its later one",
+          );
+        },
+      ],
+      [
+        "several requests: moved base",
+        async () => {
+          const epoch = await epochOf(scopeA);
+          const { ids } = await twoNotes();
+          const [moved] = await commit(scopeA, rename(ids[1]!, "theirs"));
+          const [lost] = await a.push(scopeA, [pair(ids, "mine", v1(ids))]);
+          expect(lost?.status === "conflicted", `a moved base row must conflict: ${lost?.status}`);
+          const page = await a.pull(scopeA, { since: moved!.seq, epoch });
+          expect(page.rows.length === 0, "a command conflicted on its first write writes nothing");
+        },
+      ],
+      [
+        "several requests: stopped after a write",
+        async () => {
+          const epoch = await epochOf(scopeA);
+          const { ids: notes, seq } = await twoNotes();
+          const c = pair(notes, "half", undefined, true);
+          const [first] = await a.push(scopeA, [c]);
+          expect(
+            first?.status === "rejected" && first.code === "stopped",
+            `expected rejected stopped, got ${JSON.stringify(first)}`,
+          );
+          // Its first write may stay (several requests) or not (one transaction); never its second.
+          const after = await a.pull(scopeA, { since: seq, epoch });
+          expect(
+            !ids(after.rows).includes(notes[1]!),
+            "a stopped command's later write must not happen",
+          );
+          const [again] = await a.push(scopeA, [c]);
+          expect(same(again, first), "a resend must get its first receipt back, unchanged");
+          const quiet = await a.pull(scopeA, { since: after.seq, epoch });
+          expect(quiet.rows.length === 0, "a resend must not run it again");
+        },
+      ],
+    );
+
+  const unknown = skip.filter((name) => !checks.some(([n]) => n === name));
+  if (unknown.length) throw new Error(`no such checks to skip: ${unknown.join(", ")}`);
   const results: CheckResult[] = [];
   for (const [name, check] of checks) {
+    if (skip.includes(name)) continue;
     try {
       await check();
       results.push({ name, ok: true });

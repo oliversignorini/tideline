@@ -1,6 +1,6 @@
 // The Expo SQLite driver (D13): the same Storage as IndexedDB, on a database the app opens
 // with expo-sqlite. Every store lives in one key/value table; values are JSON.
-import type { Storage } from "./storage";
+import type { Storage } from "./storage.ts";
 
 /** The part of expo-sqlite's `SQLiteDatabase` this driver uses. */
 export interface SqliteDatabase {

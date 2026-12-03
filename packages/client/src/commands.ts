@@ -4,8 +4,8 @@
 // pull rebases by rebuilding it.
 import type { Row, RowRef, Scope, Uuid } from "@tideline/protocol";
 
-import type { Outbox, OutboxEntry } from "./outbox";
-import type { LocalStore } from "./store";
+import type { Outbox, OutboxEntry } from "./outbox.ts";
+import type { LocalStore } from "./store.ts";
 
 /** A collection definition: the row data of one kind. Type-only; the server still decides. */
 export interface CollectionDef<Data extends object = Record<string, unknown>> {
