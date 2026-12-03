@@ -114,6 +114,12 @@ const commands: Record<string, CommandHandler<string>> = {
     if (title === "offline") throw new TypeError("fetch failed");
     return { id: args.id };
   },
+  // Writes note a, then note b after someone else moved it.
+  "notes.pair": async (db, args, { scope }) => {
+    await call(db, "notes_put", { p_id: id(Number(args.a)), p_scope: scope, p_title: "mine" });
+    await write(Number(args.b), "theirs");
+    await call(db, "notes_put", { p_id: id(Number(args.b)), p_scope: scope, p_title: "mine" });
+  },
   "notes.delete": async (db, args) => {
     await call(db, "notes_del", { p_id: args.id });
   },
@@ -224,6 +230,18 @@ describe("push", () => {
     await write(1, "one");
     expect(await push([put(1, "bug", base(1, 1))])).toEqual([
       { id: id(101), status: "rejected", code: "internal_error" },
+    ]);
+    expect(await log()).toMatchObject([{ version: 1 }, { version: 2, command_id: id(101) }]);
+  });
+
+  it("still conflicts when another base row moves mid-command, beside one it moved itself", async () => {
+    await write(1, "one");
+    await write(2, "two");
+    const bases = [...base(1, 1), ...base(2, 1)];
+    const pair = { id: id(150), name: "notes.pair", args: { a: 1, b: 2 }, base_versions: bases };
+    // Note 1 is at version 2 by its own write; note 2 moved under it.
+    expect(await push([pair])).toMatchObject([
+      { status: "conflicted", result: { current: [...base(1, 2), ...base(2, 2)] } },
     ]);
   });
 

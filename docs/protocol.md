@@ -144,7 +144,7 @@ Every non-accepted receipt has a `code`; `message` is for people. A rejection ne
 
 **Commands over several requests.** Some hosts write only through an API where each request is its own transaction (Supabase: PostgREST). A command there may make several requests, and its receipt is stored in a transaction of its own. An adapter that runs commands this way guarantees:
 
-- **Once.** The command id is claimed before the command writes, every write carries the claim, and a write without a held claim is refused. A command with a committed write is never run again: its claim is settled `accepted` if it can't be settled with its receipt (the request failed, its runner died), never given up. A resend replays.
+- **Once.** The command id is claimed before the command writes, every write the command makes through its own client carries the claim, and a write carrying a claim it no longer holds is refused. A command with a committed change in the log is never run again: its claim is settled `accepted` if it can't be settled with its receipt (the request failed, its runner died), never given up. A resend replays. A request that left no change in the log (it wrote only tables that aren't synced, or made and deleted a row) counts as no write: such a command may run again.
 - **Base versions with every write.** Each write checks `base_versions` atomically, under the scope's counter lock; a row moved only by this command itself is not moved. A command that writes nothing is checked once, before it runs.
 - **Atomic within one request.** What a command writes in one request commits or rolls back whole. A host that needs a command all-or-nothing writes it in one request (one RPC).
 
