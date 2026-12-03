@@ -91,6 +91,18 @@ describe("conformance", () => {
     ]);
   });
 
+  it("skips the named checks and refuses an unknown name", async () => {
+    const fetch = fetcher(createDemoServer());
+    const results = await runConformance(BASE, { fetch, skip: ["revoked row", "granted row"] });
+    expect(failed(results)).toEqual([]);
+    expect(results.map((r) => r.name)).not.toContain("revoked row");
+    expect(results.map((r) => r.name)).not.toContain("granted row");
+    expect(results).toHaveLength(15);
+    await expect(runConformance(BASE, { fetch, skip: ["revoked rows"] })).rejects.toThrow(
+      "no such checks to skip: revoked rows",
+    );
+  });
+
   it("passes over a real port", async () => {
     const http = await createDemoServer().listen(0);
     try {
