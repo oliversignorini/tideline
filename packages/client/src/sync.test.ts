@@ -285,6 +285,41 @@ describe("sync loop", () => {
     expect(c.requests.slice(before)).toContain("POST /push (1)");
   });
 
+  it("holds a stream poke during a failing round until the backoff runs out", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0); // first retry at exactly 1s
+    const stream = fakeStream();
+    const c = await open({ live: true, stream });
+    await c.sync.sync();
+    await vi.waitFor(() => expect(c.requests).toContain("GET /stream?scope=a"));
+    let fail!: () => void;
+    c.failWith(
+      new Promise<Response>(
+        (resolve) =>
+          (fail = () =>
+            resolve(
+              Response.json({ error: { code: "internal_error", message: "x" } }, { status: 500 }),
+            )),
+      ),
+    );
+    const round = c.sync.sync();
+    await vi.waitFor(() => expect(c.requests.at(-1)).toMatch(/^GET \/pull/)); // in flight
+    const pushes = () => c.requests.filter((r) => r.startsWith("POST /push"));
+
+    await c.commands.run("a", "notes.create", { id: "n1", title: "n1" });
+    stream.send(seqFrame("a", 99, "e1")); // a poke past its place, mid-round
+    fail();
+    await expect(round).rejects.toMatchObject({ code: "internal_error" });
+    await vi.advanceTimersByTimeAsync(900);
+    // A round runs on IndexedDB's own (real) timers: give one the time it would take to send.
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(pushes()).toEqual([]); // still backing off: no push
+
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.waitFor(() => expect(c.outbox.all()).toEqual([]));
+    expect(pushes()).toEqual(["POST /push (1)"]);
+  });
+
   it("keeps its place across a reload and pulls only what changed since", async () => {
     const server = createDemoServer();
     const name = freshName();
