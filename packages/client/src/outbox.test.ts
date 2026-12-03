@@ -1,7 +1,5 @@
 // Ported from sireline apps/mobile/src/lib/queue.test.ts, onto the protocol's command
 // and receipt shapes. The per-user sending filter (sireline #181) stays in sireline.
-import "fake-indexeddb/auto";
-
 import type { Receipt } from "@tideline/protocol";
 import { describe, expect, it } from "vitest";
 
@@ -10,12 +8,12 @@ import {
   counts,
   discard,
   markSent,
-  openIndexedDbStorage,
   openOutbox,
   type OutboxEntry,
   sendable,
   supersede,
 } from "./index";
+import { drivers } from "./test-fixture/drivers";
 
 function entry(id: string, state: OutboxEntry["state"] = "queued"): OutboxEntry {
   return {
@@ -178,12 +176,12 @@ describe("counts", () => {
 let dbCount = 0;
 const freshName = () => `tideline-outbox-test-${++dbCount}`;
 
-async function open(name: string) {
-  const storage = await openIndexedDbStorage(name);
-  return { storage, outbox: await openOutbox(storage) };
-}
+describe.each(drivers)("the persisted outbox on $name", (driver) => {
+  async function open(name: string) {
+    const storage = await driver.open(name);
+    return { storage, outbox: await openOutbox(storage) };
+  }
 
-describe("the persisted outbox", () => {
   it("keeps a queued command across a reload", async () => {
     const name = freshName();
     const first = await open(name);

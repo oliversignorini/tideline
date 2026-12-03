@@ -25,6 +25,7 @@ describe("vendor", () => {
     expect(copied).toContain("index.ts");
     expect(copied.some((f) => f.includes(".test."))).toBe(false);
     expect(copied.some((f) => f.startsWith("tab-fixture"))).toBe(false);
+    expect(copied.some((f) => f.startsWith("test-fixture"))).toBe(false);
 
     vendor(root, ["protocol"], "abc123");
     const protocol = files(join(root, "protocol"));
