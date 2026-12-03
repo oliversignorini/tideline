@@ -4,8 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc",
-    "test": "vitest run"
+    "php": "docker build -q --target check -t tideline-laravel-check . && docker run --rm tideline-laravel-check composer",
+    "lint": "pnpm php lint",
+    "typecheck": "tsc && pnpm php analyse",
+    "test": "pnpm php test && vitest run"
   },
   "devDependencies": {
     "@tideline/protocol": "workspace:*"

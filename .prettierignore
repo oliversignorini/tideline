@@ -16,3 +16,5 @@ adapters/django/
 # Local tool caches (impeccable hook), git-excluded
 .impeccable/
 adapters/laravel/demo/composer.lock
+**/vendor/
+adapters/laravel/composer.lock

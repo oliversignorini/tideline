@@ -29,3 +29,7 @@ next-env.d.ts
 
 # Django demo project
 adapters/django/demo/*.sqlite3*
+
+# PHP (the Laravel adapter's tools run in Docker; its vendor/ is a bind mount's leftover)
+vendor/
+.phpunit.cache/
