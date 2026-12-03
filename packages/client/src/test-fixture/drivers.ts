@@ -12,7 +12,7 @@ import {
   openSqliteStorage,
   type SqliteDatabase,
   type Storage,
-} from "../index";
+} from "../index.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "tideline-sqlite-"));
 
