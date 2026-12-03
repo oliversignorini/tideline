@@ -143,11 +143,11 @@ const py = join(scratch, "py");
 run(`uv build --out-dir ${q(py)}`, django);
 const wheel = readdirSync(py).find((f) => f.endsWith(".whl"));
 const sdist = readdirSync(py).find((f) => f.endsWith(".tar.gz"));
-check(wheel && sdist, "uv build made no wheel or no sdist");
+if (!wheel || !sdist) throw new Error("uv build made no wheel or no sdist");
 const venv = join(scratch, "venv");
 run(`uv venv --no-project ${q(venv)}`, scratch);
 const python = join(venv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-run(`uv pip install --python ${q(python)} ${q(join(py, wheel!))}`, scratch);
+run(`uv pip install --python ${q(python)} ${q(join(py, wheel))}`, scratch);
 writeFileSync(
   join(scratch, "check_wheel.py"),
   `import sys, tarfile, zipfile
@@ -188,7 +188,7 @@ sys.exit(1 if failures else 0)
 );
 // -I: isolated, so nothing from the repo or the cwd shadows the installed wheel.
 run(
-  `${q(python)} -I ${q(join(scratch, "check_wheel.py"))} ${q(join(py, wheel!))} ${q(join(py, sdist!))} ${q(join(scratch, "db.sqlite3"))}`,
+  `${q(python)} -I ${q(join(scratch, "check_wheel.py"))} ${q(join(py, wheel))} ${q(join(py, sdist))} ${q(join(scratch, "db.sqlite3"))}`,
   scratch,
 );
 
