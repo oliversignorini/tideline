@@ -17,7 +17,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - `packages/react`: React bindings.
 - `adapters/django`, `adapters/drizzle`: server adapters. Each must pass the conformance suite.
 - `adapters/django/demo`: the Django notes demo project. In `adapters/django`: `uv run python manage.py migrate`, then `uv run uvicorn demo.asgi:application --port 4180` (the stream needs ASGI; `TIDELINE_REDIS_URL` switches it to Redis) and `pnpm conformance http://127.0.0.1:4180/tideline`. `tests/test_conformance.py` runs the same suite under uvicorn, in-process and on Redis (`TIDELINE_TEST_REDIS_URL`, skipped when none answers). Behind keel's Next proxy: `docs/recipes/keel-next-proxy.md`.
-- `demo/`: one small app run against every adapter. `pnpm reference-server`, then `TIDELINE_URL=<base-url> pnpm --filter @tideline/demo dev` (default `http://127.0.0.1:4100`); `?device=2` makes a second window of one browser its own device; `?user=bob&scope=b` switches the demo user.
+- `demo/`: one small app run against every adapter. `pnpm reference-server`, then `TIDELINE_URL=<base-url> pnpm --filter @tideline/demo dev` (default `http://127.0.0.1:4100`); `?device=2` makes a second window of one browser its own device; `?user=bob&scope=b` switches the demo user; `?url=`, `?schema=` and `?auth=` point it at any adapter (`demo/src/config.ts`).
 
 ## Rules
 
