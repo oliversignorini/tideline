@@ -26,9 +26,10 @@ type Db = Awaited<ReturnType<typeof freshDb>>;
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
 let db: Db;
+// Per-test setup must stay cheap: on the 2-core CI runner it shares the box with every other suite (#71).
 beforeEach(async () => {
   db = await freshDb();
-});
+}, 1000);
 
 /** One host-app write: the row and its change, in one transaction. */
 const write = (scope: string, n: number, title: string | null) =>
