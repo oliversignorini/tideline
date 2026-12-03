@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { runConformance, type CheckResult } from "./conformance.ts";
 import { createDemoServer } from "./demo.ts";
 import { MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_COMMANDS } from "./index.ts";
-import type { ReferenceServer } from "./server.ts";
+import type { PullResponse } from "./index.ts";
+import type { ReferenceServer, ReferenceServerOptions } from "./server.ts";
 
 const BASE = "http://demo";
 
@@ -30,6 +31,35 @@ const editPull =
     return Response.json(body);
   };
 
+/** Pulls of scope a by anyone but ann, rewritten by `edit`, which may ask the server as ann. */
+const editOthersPull =
+  (
+    s: ReferenceServer,
+    edit: (body: PullResponse, asAnn: () => Promise<PullResponse>) => Promise<void> | void,
+  ) =>
+  async (req: Request, res: Response) => {
+    const url = new URL(req.url);
+    const auth = req.headers.get("authorization");
+    if (!url.pathname.endsWith("/pull") || url.searchParams.get("scope") !== "a") return res;
+    if (res.status !== 200 || auth === "Bearer ann") return res;
+    const body = (await res.json()) as PullResponse;
+    const asAnn = async () =>
+      (await s.handle(new Request(url, { headers: { authorization: "Bearer ann" } }))).json();
+    await edit(body, asAnn);
+    return Response.json(body);
+  };
+
+/** The demo's private notes, but a row once hidden from a user stays hidden from them. */
+function stickyHides(): ReferenceServerOptions["canSee"] {
+  const hidden = new Set<string>();
+  return (user, _scope, row) => {
+    if (hidden.has(`${user}:${row.id}`)) return false;
+    const sees = typeof row.data.private_to !== "string" || row.data.private_to === user;
+    if (!sees) hidden.add(`${user}:${row.id}`);
+    return sees;
+  };
+}
+
 /** Answers a 400 on `path` with a 500, as an adapter that crashes on bad input would. */
 const crashOn400 = (path: string) => async (req: Request, res: Response) =>
   new URL(req.url).pathname.endsWith(path) && res.status === 400
@@ -49,12 +79,28 @@ describe("conformance", () => {
       "epoch reset",
       "scope isolation",
       "write permission",
+      "filtered pull",
+      "revoked row",
+      "granted row",
+      "unseen row write",
       "batch too large",
       "invalid input",
       "unknown command",
       "limit cap",
       "stream poke",
     ]);
+  });
+
+  it("skips the named checks and refuses an unknown name", async () => {
+    const fetch = fetcher(createDemoServer());
+    const results = await runConformance(BASE, { fetch, skip: ["revoked row", "granted row"] });
+    expect(failed(results)).toEqual([]);
+    expect(results.map((r) => r.name)).not.toContain("revoked row");
+    expect(results.map((r) => r.name)).not.toContain("granted row");
+    expect(results).toHaveLength(15);
+    await expect(runConformance(BASE, { fetch, skip: ["revoked rows"] })).rejects.toThrow(
+      "no such checks to skip: revoked rows",
+    );
   });
 
   it("passes over a real port", async () => {
@@ -85,10 +131,12 @@ describe("conformance", () => {
     [
       "a pull that drops tombstones",
       "tombstones",
+      // The writer's pulls only: other readers' tombstones belong to the revoked row check.
       (s) =>
-        fetcher(
-          s,
-          editPull((b) => (b.deleted = [])),
+        fetcher(s, async (req, res) =>
+          req.headers.get("authorization") === "Bearer ann"
+            ? editPull((b) => (b.deleted = []))(req, res)
+            : res,
         ),
     ],
     [
@@ -237,6 +285,89 @@ describe("conformance", () => {
       "an adapter that skips the write hook",
       "write permission",
       () => fetcher(createDemoServer({ canWrite: () => true })),
+    ],
+    [
+      "a pull that answers unseen rows as tombstones",
+      "filtered pull",
+      // Past a bootstrap: a bootstrap's tombstones belong to the revoked row check.
+      (s) =>
+        fetcher(s, async (req, res) => {
+          if (!Number(new URL(req.url).searchParams.get("since") ?? 0)) return res;
+          return editOthersPull(s, async (body, asAnn) => {
+            const seen = new Set(body.rows.map((r) => r.id));
+            for (const { kind, id, version } of (await asAnn()).rows)
+              if (!seen.has(id)) body.deleted.push({ kind, id, version });
+          })(req, res);
+        }),
+    ],
+    [
+      "a bootstrap that answers hidden rows as tombstones",
+      "revoked row",
+      (s) =>
+        fetcher(s, async (req, res) => {
+          const since = Number(new URL(req.url).searchParams.get("since") ?? 0);
+          if (since > 0) return res;
+          return editOthersPull(s, async (body, asAnn) => {
+            const seen = new Set(body.rows.map((r) => r.id));
+            for (const { kind, id, version } of (await asAnn()).rows)
+              if (!seen.has(id)) body.deleted.push({ kind, id, version });
+          })(req, res);
+        }),
+    ],
+    [
+      "a pull that sends no tombstones to other readers",
+      "revoked row",
+      (s) =>
+        fetcher(
+          s,
+          editOthersPull(s, (body) => void (body.deleted = [])),
+        ),
+    ],
+    [
+      "a revoke that resets the whole scope",
+      "revoked row",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        const hides =
+          req.url.endsWith("/push") && (await req.clone().text()).includes("notes.hide");
+        const res = await s.handle(req);
+        if (hides) s.bumpEpoch("a");
+        return res;
+      },
+    ],
+    [
+      "a visibility hook that never grants a row it once hid",
+      "granted row",
+      () => fetcher(createDemoServer({ canSee: stickyHides() })),
+    ],
+    [
+      "a push that runs commands as a user who sees every row",
+      "unseen row write",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        if (!req.url.endsWith("/push") || req.headers.get("authorization") !== "Bearer dan")
+          return s.handle(req);
+        const headers = new Headers(req.headers);
+        headers.set("authorization", "Bearer ann");
+        return s.handle(new Request(req.url, { method: "POST", headers, body: await req.text() }));
+      },
+    ],
+    [
+      "a denial that hands back the row's current version",
+      "unseen row write",
+      (s) => async (input, init) => {
+        const req = new Request(input, init);
+        const res = await s.handle(req.clone());
+        if (!req.url.endsWith("/push") || res.status !== 200) return res;
+        const { commands } = await req.json();
+        const out = await res.json();
+        out.results.forEach((r: Record<string, unknown>, i: number) => {
+          const based = commands[i].base_versions;
+          if (r.code === "permission_denied" && based?.length)
+            r.result = { current: [{ ...based[0], version: 1 }] };
+        });
+        return Response.json(out);
+      },
     ],
     [
       "a push that runs every command of an oversized batch",
