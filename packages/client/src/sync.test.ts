@@ -320,6 +320,38 @@ describe("sync loop", () => {
     expect(pushes()).toEqual(["POST /push (1)"]);
   });
 
+  it("holds a background push that lands behind a queued sync until its backoff runs out", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const c = await open();
+    await c.sync.sync();
+    let fail!: () => void;
+    const error = Response.json(
+      { error: { code: "internal_error", message: "x" } },
+      { status: 500 },
+    );
+    c.failWith(new Promise<Response>((resolve) => (fail = () => resolve(error.clone()))), error);
+    const first = c.sync.sync();
+    await vi.waitFor(() => expect(c.requests.at(-1)).toMatch(/^GET \/pull/)); // in flight
+    const queued = c.sync.sync(); // runs the round after this one
+    const pushes = () => c.requests.filter((r) => r.startsWith("POST /push"));
+
+    await c.commands.run("a", "notes.create", { id: "n1", title: "n1" });
+    await vi.advanceTimersByTimeAsync(100); // the push debounce runs out mid-round
+    fail();
+    await expect(first).rejects.toMatchObject({ code: "internal_error" });
+    await expect(queued).rejects.toMatchObject({ code: "internal_error" }); // its push failed
+    const before = pushes().length;
+    await vi.advanceTimersByTimeAsync(900);
+    // A round runs on IndexedDB's own (real) timers: give one the time it would take to send.
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(pushes().length).toBe(before); // the queued round's backoff still holds
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(c.outbox.all()).toEqual([]));
+    expect(pushes().slice(before)).toEqual(["POST /push (1)"]);
+  });
+
   it("keeps its place across a reload and pulls only what changed since", async () => {
     const server = createDemoServer();
     const name = freshName();
