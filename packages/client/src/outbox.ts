@@ -6,7 +6,7 @@
 // they go again next sync and the server's receipts make the replay harmless.
 import type { Command, OutboxState, Receipt, Scope } from "@tideline/protocol";
 
-import type { Storage } from "./storage";
+import type { Storage } from "./storage.ts";
 
 export interface OutboxEntry {
   scope: Scope;

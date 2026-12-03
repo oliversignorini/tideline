@@ -29,3 +29,7 @@ next-env.d.ts
 
 # Django demo project
 adapters/django/demo/*.sqlite3*
+
+# Supabase CLI state
+adapters/supabase/demo/supabase/.branches/
+adapters/supabase/demo/supabase/.temp/

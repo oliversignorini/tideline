@@ -11,6 +11,7 @@ const SOURCES: Record<string, [from: string, to: string]> = {
   react: ["packages/react/src", "react"],
   vue: ["packages/vue/src", "vue"],
   drizzle: ["adapters/drizzle/src", "drizzle"],
+  supabase: ["adapters/supabase/src", "supabase"],
   django: ["adapters/django/src/tideline_django", "tideline_django"],
 };
 const SKIP = new Set(["bin", "tab-fixture", "__pycache__"]);
