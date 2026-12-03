@@ -9,8 +9,9 @@ All bodies are JSON (`snake_case` keys). All three routes sit under one base URL
 - **Scope.** What the host app isolates data by: an org, a project, a household, a user. A string. A client syncs one or more scopes; every route works on one scope at a time.
 - **Row.** One synced object: a `kind` (`note`, `task`), an `id` and a `version`. Ids are UUIDs; a row the client creates gets a client-generated UUIDv7, and the adapter accepts it.
 - **Version.** An integer per row, starting at 1 and rising by one on every committed command that changes it, deletion included. A command that writes a row several times raises its version once.
-- **Change log.** Every committed change writes `(scope, seq, kind, id, version)`. `seq` rises in commit order within a scope (a counter row locked by the writing transaction), so a client at `seq` N has seen every change up to N. A delete writes a tombstone entry like any other change. A row created and deleted by the same command never existed: no entry, no tombstone.
-- **Epoch.** An opaque, non-empty string per scope. It changes when the scope's data is replaced (a restore, a reseed) or when who may see what changes. A client holding an old epoch starts that scope again. A new epoch may restart `seq`, so `seq` values are only ever compared within one epoch.
+- **Change log.** Every committed change writes `(scope, seq, kind, id, version)`. A visibility entry (below) adds the one user it is for. `seq` rises in commit order within a scope (a counter row locked by the writing transaction), so a client at `seq` N has seen every change up to N. A delete writes a tombstone entry like any other change. A row created and deleted by the same command never existed: no entry, no tombstone.
+- **Visibility.** Who may see a row within a scope the caller reads. The host app's row hook decides it per caller and row; two readers of one scope can see different rows.
+- **Epoch.** An opaque, non-empty string per scope. It changes when the scope's data is replaced (a restore, a reseed), or when a host changes who may see what and cannot name the rows it touched. A client holding an old epoch starts that scope again. A new epoch may restart `seq`, so `seq` values are only ever compared within one epoch.
 - **Command.** A named write. The client never sends row patches: it sends `{id, name, args, base_versions}` and the server runs its own service function for `name`. The client runs a local applier for the same name so the result shows at once.
 
 ## Pull
@@ -23,7 +24,7 @@ All bodies are JSON (`snake_case` keys). All three routes sit under one base URL
 
 `since` defaults to 0 (a bootstrap: everything), `limit` to 500. A `limit` over 2000 is read as 2000. Leave out `epoch` on a bootstrap.
 
-The server reads the change log after `since`, at most `limit` entries, and answers with the current state of each row they name. A row changed several times appears once. A row that no longer exists is in `deleted`. v1 has no per-row visibility: when who may see what changes, the scope's epoch moves and the client starts over (below).
+The server reads the change log after `since`, at most `limit` entries, and answers with the current state of each row they name that the caller may see (Visibility, below). A row changed several times appears once. A row that no longer exists is in `deleted`.
 
 ```json PullResponse
 {
@@ -49,6 +50,17 @@ The server reads the change log after `since`, at most `limit` entries, and answ
 - `has_more`: more entries wait past `seq`. Pull again straight away.
 - `reset`: see below.
 
+### Visibility
+
+The host app's row hook answers, per caller and row, whether the caller may see it; the adapter asks it and never decides. A deleted row is asked about as it was last. `limit` counts change log entries, so a page can name fewer rows than `limit`, or none, and still move `seq`.
+
+- **Rows.** A row the page names goes in `rows` only when the caller may see it now.
+- **Tombstones.** A deleted row goes in `deleted` only for a caller who could see it as it was last. A row the caller may not see is otherwise left out entirely: no row, no tombstone.
+- **Visibility entries.** When a row stops being visible to a caller, the host logs a visibility entry for that row and that one user: in the transaction of the command that hid it, or on its own for a change made outside commands (a grant revoked, a role changed). It sits in the scope's change log at the row's current version and moves `seq` like any entry, but only its user's pulls name the row: as the row when they may see it, and as a tombstone when they may not and the row was logged at or before their `since` (whether or not they could see it then, so a tombstone may name a row they never held; the client drops it). A bootstrap, a reset and a row born after `since` get no tombstone from it. Everyone else's pulls skip it. So a revoked row leaves that user's devices on their next pull, with no reset, and nobody else learns anything. Log one per user whose visibility changed, never one per reader of the scope.
+- **Granted rows.** A row that becomes visible through a write reaches the caller with that write. One granted outside a write (a grant added, a role changed) needs a visibility entry for that user, as above.
+- **`seq`.** Still the scope's: every caller reads the same change log, so a page ends at the same `seq` for everyone. Callers who see different rows get different rows from the same pages. A receipt's `seq` still means a pull that reaches it carries the command's effects, on the rows the puller may see.
+- A host that cannot name the rows a permission change touched bumps the epoch instead, and every client of the scope starts over (below).
+
 ### Epoch and reset
 
 The server answers `reset: true` when `since` is above 0 and either the client's `epoch` is missing or not the current one, or `since` is past the scope's last `seq` (the data was restored to an earlier point). It then reads from 0, as for a bootstrap:
@@ -72,7 +84,7 @@ The server answers `reset: true` when `since` is above 0 and either the client's
 }
 ```
 
-On `reset` the client drops its local copy of that scope, keeps this page and the pages after it, and keeps its outbox: `queued` and `sent` commands are re-applied on top. Its `accepted` commands are dropped, whatever their `seq`: their receipts' `seq` belongs to the old history, and the fresh copy already holds whatever of their effects survived the restore or reseed. No per-row retroactive removal in v1: a permission change bumps the epoch and every client of that scope starts over.
+On `reset` the client drops its local copy of that scope, keeps this page and the pages after it, and keeps its outbox: `queued` and `sent` commands are re-applied on top. Its `accepted` commands are dropped, whatever their `seq`: their receipts' `seq` belongs to the old history, and the fresh copy already holds whatever of their effects survived the restore or reseed. A permission change on single rows takes visibility entries, not a reset (Visibility, above).
 
 A caller who may no longer read the scope at all gets `403 scope_forbidden` (below). The client drops its local copy of that scope and stops syncing it; its pending commands for that scope become `rejected` with `scope_forbidden`, so a person sees what did not sync.
 
@@ -138,6 +150,8 @@ Every non-accepted receipt has a `code`; `message` is for people. A rejection ne
 
 **Write access.** Reading a scope does not mean changing it. The server asks the host app's write hook once per push: a caller who may read the scope but not write it gets every command `rejected` with `permission_denied`, and nothing runs; a replay still gets its first receipt. A handler still decides per row, rejecting with the same code.
 
+**Unseen rows.** A command that reads, writes or deletes a row the caller may not see, or names one in `base_versions`, is `rejected` with `permission_denied` and writes nothing. The check comes before the version check, so the receipt is `{id, status, code}` and nothing more: never `conflicted`, never a `result` or a version. It is not stored: nothing ran, so the same command runs once the caller may see the row. A command may create a row its caller may not see; that is the host's call.
+
 **Replays.** A command id the server has seen before gets its first receipt back, unchanged, and nothing runs again. Two concurrent replays serialise on the receipt's key, so one applies. An id already used in another scope is `rejected` with `command_id_in_use`, and reveals nothing about the other scope.
 
 **Receipts and restores.** A receipt is stored in the same transaction as its command's writes, so a command that committed always replays. Receipts are part of the scope's data: a restore takes them back to the restored point with the rows. A command whose receipt predates that point still replays it. One that ran after it is forgotten, as its effects are: pushed again, it runs again against the restored data, and its receipt carries a `seq` in the new epoch. So a client's `sent` commands, pushed again after a `reset`, each apply once to the restored data.
@@ -162,7 +176,7 @@ It does not guarantee that a command is atomic across its requests:
 { "scope": "org_7f3a", "seq": 45, "epoch": "e1" }
 ```
 
-The client pulls that scope when `seq` is past its own or `epoch` is not its own. Events can be coalesced or dropped: a later event says everything an earlier one did. The server sends a comment line (`: ping`) at least every 30 seconds.
+The client pulls that scope when `seq` is past its own or `epoch` is not its own. An event says only that: every entry moves `seq` for every reader of the scope, whichever rows they may see, so a position tells a caller nothing about rows they may not see beyond "pull". Events can be coalesced or dropped: a later event says everything an earlier one did. The server sends a comment line (`: ping`) at least every 30 seconds.
 
 When the stream is down, the client polls each scope (pull every 30 seconds) and retries the stream with backoff. Any error opening the stream, a 401 included, counts as down: the next pull's 401 is what stops syncing.
 
@@ -221,9 +235,9 @@ stateDiagram-v2
 
 ## Conformance
 
-`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, batch too large (`413 batch_too_large` for a push over 200 commands and for one over 1 MiB), invalid input (`400 invalid_request` for a malformed pull query, push body and stream query), unknown command (a command name the app doesn't have is `rejected` with `unknown_command`, and the rest of its push still runs), limit cap (a pull asking for more than 2000 entries gets at most 2000), stream poke (one event per scope on a two-scope stream). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
+`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, batch too large (`413 batch_too_large` for a push over 200 commands and for one over 1 MiB), invalid input (`400 invalid_request` for a malformed pull query, push body and stream query), unknown command (a command name the app doesn't have is `rejected` with `unknown_command`, and the rest of its push still runs), filtered pull (a private note reaches neither the other writer nor the reader, not even as a tombstone), revoked row (a hidden note reaches the other writer and the reader as a tombstone, with no reset, while its owner keeps it), granted row (a private note shown later reaches them), unseen row write (the other writer's commands on a private note, with or without base versions, are `rejected` `permission_denied` with no `result`, and write nothing), limit cap (a pull asking for more than 2000 entries gets at most 2000), stream poke (one event per scope on a two-scope stream). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
 
-- **Three users**, as `authorization` header values: `TIDELINE_AUTH_A` (default `Bearer ann`), `TIDELINE_AUTH_B` (default `Bearer bob`) and `TIDELINE_AUTH_READER` (default `Bearer cat`). User A reads and writes scope `TIDELINE_SCOPE_A` (default `a`) and not scope B; user B reads and writes `TIDELINE_SCOPE_B` (default `b`) and not scope A; the reader reads both and writes neither.
-- **A `note` kind** with three commands, none with base-version rules of its own: `notes.create {id, title}` writes `{title}` and returns `{id}`; `notes.rename {id, title}` sets the title, or rejects `not_found`; `notes.delete {id}` deletes it.
+- **Four users**, as `authorization` header values: `TIDELINE_AUTH_A` (default `Bearer ann`), `TIDELINE_AUTH_A2` (default `Bearer dan`), `TIDELINE_AUTH_B` (default `Bearer bob`) and `TIDELINE_AUTH_READER` (default `Bearer cat`). Users A and A2 read and write scope `TIDELINE_SCOPE_A` (default `a`) and not scope B; user B reads and writes `TIDELINE_SCOPE_B` (default `b`) and not scope A; the reader reads both and writes neither.
+- **A `note` kind** with five commands, none with base-version rules of its own: `notes.create {id, title, private?}` writes `{title}` and returns `{id}`, and with `private: true` writes `{title, private_to: <caller>}`; `notes.rename {id, title}` sets the title and keeps the rest, or rejects `not_found`; `notes.delete {id}` deletes it; `notes.hide {id}` makes it private to the caller, with a visibility entry for every other reader of the scope (the demo knows its few users; a real host names only those who lose the row); `notes.show {id}` drops `private_to`. `notes.create` with `private: true` over an existing note rejects `already_exists`. User A2, `private`, `notes.hide` and `notes.show` are only needed for the four visibility checks, which an adapter without per-row visibility skips (below). A note with `private_to` is visible only to that user; every other note to every reader of the scope.
 
-The suite only adds notes, so it can run against a demo that already holds data, but nothing else may write to the two scopes while it runs. It never needs an epoch bump: a stale epoch, a missing one and `since` past the last `seq` each must reset.
+The suite only adds notes, so it can run against a demo that already holds data, but nothing else may write to the two scopes while it runs. An adapter that does not have a rule yet can leave its checks out by name: `TIDELINE_SKIP_CHECKS` (comma-separated) for `pnpm conformance`, `skip` for `runConformance`; skipped checks are listed, never passed. It never needs an epoch bump: a stale epoch, a missing one and `since` past the last `seq` each must reset.

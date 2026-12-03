@@ -7,6 +7,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - Install: `pnpm bootstrap` (`pnpm install` plus `uv sync` in `adapters/django`)
 - Lint + typecheck: `pnpm check` (ESLint, Prettier, ruff, `tsc` in every package)
 - Unit tests: `pnpm test` (Vitest, every package); `uv run pytest` in `adapters/django`
+- Packaging: `pnpm pack:check` builds each package to `dist` (`tsc -p tsconfig.build.json`), packs it, installs the tarballs into a scratch app outside the workspace and imports and typechecks every entry point; then builds the Django wheel and migrates it in a fresh venv. Inside the workspace `exports` point at `src`; `publishConfig` points the published manifest at `dist`. Relative imports carry `.ts` so the emitted `.js` resolves in Node.
 - Conformance: `pnpm conformance <base-url>` (an adapter's demo app); `pnpm reference-server [port]` starts one to point it at. Contract: `docs/protocol.md`, "Conformance"
 - Copy into an app: `pnpm vendor <dest> <protocol|client|react|drizzle|supabase|django>...` (`docs/install/`)
 - CI runs the `checks:` block in `orca.yaml`.

@@ -9,7 +9,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 try {
   const { url } = await createDemoServer().listen(port);
   console.log(
-    `reference server at ${url} (users: Bearer ann a, Bearer bob b, Bearer cat reads both)`,
+    `reference server at ${url} (users: Bearer ann and Bearer dan a, Bearer bob b, Bearer cat reads both)`,
   );
 } catch (e) {
   console.error(`can't listen on ${port}: ${e instanceof Error ? e.message : e}`);
