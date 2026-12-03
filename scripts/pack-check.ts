@@ -56,16 +56,22 @@ const tarballs = join(scratch, "tarballs");
 mkdirSync(tarballs);
 const deps: Record<string, string> = {};
 for (const dir of PACKAGES) {
-  const out = run(`pnpm pack --json --pack-destination ${q(tarballs)}`, join(repo, dir), true);
-  const packed = JSON.parse(out.slice(out.indexOf("{"))) as {
-    name: string;
-    filename: string;
-    files: { path: string }[];
-  };
-  deps[packed.name] = `file:${resolve(tarballs, packed.filename).replaceAll("\\", "/")}`;
-  for (const { path } of packed.files) {
-    check(path.startsWith("dist/") || ALWAYS.test(path), `${packed.name}: ${path} is outside dist`);
-    check(!TEST.test(path), `${packed.name}: ships the test ${path}`);
+  // No --json: an older pnpm (9, as a pnpm-run caller puts on PATH) lacks it for pack.
+  const before = new Set(readdirSync(tarballs));
+  run(`pnpm pack --pack-destination ${q(tarballs)}`, join(repo, dir), true);
+  const filename = readdirSync(tarballs).find((f) => !before.has(f));
+  if (!filename) throw new Error(`pnpm pack made no tarball in ${dir}`);
+  const name = json(join(repo, dir, "package.json")).name as string;
+  deps[name] = `file:${resolve(tarballs, filename).replaceAll("\\", "/")}`;
+  // A relative path: GNU tar reads "C:" in a Windows path as a remote host.
+  const files = run(`tar -tzf ${q(filename)}`, tarballs, true)
+    .split(/\s+/)
+    .filter((line) => line && !line.endsWith("/"))
+    .map((line) => line.replace(/^package\//, ""));
+  check(files.length > 0, `${name}: empty tarball`);
+  for (const path of files) {
+    check(path.startsWith("dist/") || ALWAYS.test(path), `${name}: ${path} is outside dist`);
+    check(!TEST.test(path), `${name}: ships the test ${path}`);
   }
 }
 
