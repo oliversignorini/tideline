@@ -1,5 +1,5 @@
-// The Expo SQLite driver (D13, M4): the same Storage as IndexedDB, on a database the app
-// opens with expo-sqlite. Every store lives in one key/value table; values are JSON.
+// The Expo SQLite driver (D13): the same Storage as IndexedDB, on a database the app opens
+// with expo-sqlite. Every store lives in one key/value table; values are JSON.
 import type { Storage } from "./storage";
 
 /** The part of expo-sqlite's `SQLiteDatabase` this driver uses. */
@@ -13,6 +13,16 @@ export interface SqliteDatabase {
 
 const TABLE = "tideline_storage";
 
+// IndexedDB refuses what it can't clone; JSON would drop these silently, so refuse them too.
+const json = (value: unknown) =>
+  JSON.stringify(value, (_, v: unknown) => {
+    if (typeof v === "function" || typeof v === "symbol")
+      throw new TypeError(`can't store a ${typeof v}`);
+    return v;
+  });
+
+/** Give it a database of its own (`openDatabaseAsync("tideline.db")`): a write is a
+ * BEGIN..COMMIT on the connection, so an app transaction open on it would break that. */
 export async function openSqliteStorage(db: SqliteDatabase): Promise<Storage> {
   await db.execAsync(
     `CREATE TABLE IF NOT EXISTS ${TABLE} (store TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (store, key))`,
@@ -47,9 +57,9 @@ export async function openSqliteStorage(db: SqliteDatabase): Promise<Storage> {
       }),
     write: (ops) =>
       serial(async () => {
-        // Encoded before BEGIN: a value JSON can't hold (a BigInt) fails the write with nothing written.
-        const values = ops.map((op) => (op.type === "put" ? JSON.stringify(op.value) : null));
         if (ops.length === 0) return;
+        // Encoded before BEGIN: a value that can't be stored fails the write with nothing written.
+        const values = ops.map((op) => (op.type === "put" ? json(op.value) : null));
         await db.execAsync("BEGIN");
         try {
           for (const [i, op] of ops.entries()) {
