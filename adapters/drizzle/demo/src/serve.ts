@@ -58,9 +58,12 @@ export async function serveNextDemo() {
     await pg.stop();
   };
   const url = `http://127.0.0.1:${port}/api/tideline`;
+  // Under the 180 s beforeAll, so close() runs before vitest gives up.
+  const deadline = Date.now() + 150_000;
   try {
     for (let up = false; !up;) {
       if (next.exitCode !== null) throw new Error("next dev exited");
+      if (Date.now() > deadline) throw new Error("next dev didn't start");
       up = await fetch(`${url}/pull`).then(
         (r) => r.status === 401,
         () => false,

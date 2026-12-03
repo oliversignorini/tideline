@@ -55,7 +55,7 @@ async function django(): Promise<Backend> {
       env,
       encoding: "utf8",
     });
-    if (migrate.status !== 0) throw new Error(`migrate failed: ${migrate.stderr}`);
+    if (migrate.status !== 0) throw new Error(`migrate failed: ${migrate.error ?? migrate.stderr}`);
     const port = await freePort();
     server = spawn(
       "uv",
@@ -64,12 +64,12 @@ async function django(): Promise<Backend> {
     );
     const url = `http://127.0.0.1:${port}/tideline`;
     const deadline = Date.now() + 60_000;
-    // Any answer means it serves: Django checks the query before the user.
+    // 400 means the tideline mount serves: Django checks the query before the user.
     for (let up = false; !up;) {
       if (server.exitCode !== null) throw new Error("uvicorn exited");
       if (Date.now() > deadline) throw new Error("uvicorn didn't start");
       up = await fetch(`${url}/pull`).then(
-        () => true,
+        (r) => r.status === 400,
         () => false,
       );
       if (!up) await new Promise((r) => setTimeout(r, 300));
