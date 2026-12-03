@@ -8,7 +8,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - Lint + typecheck: `pnpm check` (ESLint, Prettier, ruff, `tsc` in every package)
 - Unit tests: `pnpm test` (Vitest, every package); `uv run pytest` in `adapters/django`
 - Conformance: `pnpm conformance <base-url>` (an adapter's demo app); `pnpm reference-server [port]` starts one to point it at. Contract: `docs/protocol.md`, "Conformance"
-- Copy into an app: `pnpm vendor <dest> <protocol|client|react|vue|drizzle|django>...` (`docs/install/`)
+- Copy into an app: `pnpm vendor <dest> <protocol|client|react|vue|drizzle|django>...` (`docs/install/`); a vendored `react` or `vue` copy resolves the framework from the host app's `node_modules`, so put it inside the app
 - CI runs the `checks:` block in `orca.yaml`.
 
 ## Layout

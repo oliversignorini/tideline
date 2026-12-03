@@ -50,6 +50,7 @@ export function createTideline<
    * Holds `client`, which must be opened with every collection these composables are typed by.
    * shortcut: read once when each component sets up, so a new `client` needs a remount (give the
    * Provider a `:key`); re-subscribing on a swap waits until an app swaps clients.
+   * A missing collection throws in setup, so Vue hands it to `app.config.errorHandler` rather than up.
    */
   const Provider = defineComponent({
     name: "TidelineProvider",
