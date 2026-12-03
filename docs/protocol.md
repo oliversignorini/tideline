@@ -203,7 +203,7 @@ stateDiagram-v2
 
 **Sync loop.** Push the queued and sent commands, then pull until `has_more` is false. After every pull the client rebuilds its view: server state, then every `queued` and `sent` command, and every `accepted` one whose `seq` the pull has not reached, re-applied on top, in order.
 
-**Push on enqueue.** A queued command starts a sync by itself: the client waits 50 ms so a burst goes in one push, then syncs. A pending failure backoff holds it: the command goes with the retry, never before it. That includes a round already running when the 50 ms run out: the client waits for it, and if it fails, for its backoff. An explicit `sync()` call does not wait.
+**Push on enqueue.** A queued command starts a sync by itself: the client waits 50 ms so a burst goes in one push, then syncs. A pending failure backoff holds it: the command goes with the retry, never before it. That includes a round already running when the 50 ms run out: the client waits for it, and if it fails, for its backoff. Every background sync waits the same way: a poll tick or a stream poke during a backoff, or during a round that fails, goes with the retry. Two do not wait: an explicit `sync()` call, and the network coming back online, since the failure being backed off was most likely the network.
 
 **Many tabs.** One tab per database syncs and owns the outbox; the others hand it their commands. A follower's `run` settles like the syncing tab's own: it resolves once the command is on disk, and rejects if that disk write fails. The command then stays queued in the syncing tab's memory, shown in every tab and still pushed, but a crash before that push loses it.
 

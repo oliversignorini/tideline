@@ -444,11 +444,18 @@ export async function openSync({
     streamTimer = setTimeout(() => void listen(), retryDelay(streamAttempt++));
   }
 
-  const kick = () => void sync().catch(() => {});
+  // A background sync (poll, stream poke, a queued command) waits for the round in flight and
+  // gives way to its failure backoff: `start()` clears `timer` for the round, so check after it.
+  const kick = () =>
+    void (running ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => (timer ? undefined : sync()))
+      .catch(() => {});
   const unsubscribe = network.subscribe(() => {
     report();
     if (!network.online()) return;
-    kick();
+    // Back online: the failure a backoff waits out was most likely the network, so go now.
+    void sync().catch(() => {});
     if (live) void listen();
   });
   // A write syncs in the background (D1): a queued command schedules one push for its burst,
@@ -459,12 +466,7 @@ export async function openSync({
     if (pushTimer || timer || !outbox.all().some((e) => e.state === "queued")) return;
     pushTimer = setTimeout(() => {
       pushTimer = undefined;
-      // `timer` is cleared for a round, so wait for one in flight: if it fails, its backoff holds.
-      void (running ?? Promise.resolve())
-        .catch(() => {})
-        .then(() => {
-          if (!timer) kick();
-        });
+      kick();
     }, PUSH_DELAY_MS);
   });
   kick();

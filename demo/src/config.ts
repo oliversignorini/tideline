@@ -5,6 +5,7 @@
 // (default `/api`, the dev server's proxy to TIDELINE_URL; another origin must allow CORS),
 // `?schema=` its schema hash (default `1`), and `?auth=` the authorization header (default
 // `Bearer <user>`; empty sends none, for an adapter behind the proxy that reads a cookie).
+// Dev only: `?auth=` puts a credential in the URL and sends it to whatever `?url=` names.
 export function demoConfig(search: string) {
   const params = new URLSearchParams(search);
   const user = params.get("user") ?? "ann";
