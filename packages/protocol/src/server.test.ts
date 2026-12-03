@@ -658,6 +658,26 @@ describe("per-row visibility", () => {
     expect(bobs).toMatchObject({ seq: 2, rows: [], deleted: [] });
   });
 
+  it("sends no tombstone from a visibility entry to a caller starting from nothing", async () => {
+    const id = await create("b");
+    await push("ann", "b", [cmd("notes.hide_from", { id, user: "cat" })]);
+    expect(await pull("cat", { scope: "b" })).toMatchObject({ seq: 2, rows: [], deleted: [] });
+    // Nor on a later page of that bootstrap: the row came after the caller's since.
+    const late = randomUUID();
+    await push("ann", "b", [cmd("notes.create", { id: late, title: "late" })]);
+    await push("ann", "b", [cmd("notes.hide_from", { id: late, user: "cat" })]);
+    expect((await pull("cat", { scope: "b", since: 2, epoch: "e1" })).deleted).toEqual([]);
+  });
+
+  it("lets a command denied on an unseen row run once the caller may see it", async () => {
+    const id = await create("b", "bob's only");
+    hidden.add(`ann:${id}`);
+    const rename = cmd("notes.rename", { id, title: "ann's now" });
+    expect((await push("ann", "b", [rename]))[0]?.status).toBe("rejected");
+    hidden.delete(`ann:${id}`);
+    expect((await push("ann", "b", [rename]))[0]?.status).toBe("accepted");
+  });
+
   it("brings a row back to a caller once the host grants it, outside any command", async () => {
     const id = await create("b");
     hidden.add(`cat:${id}`);

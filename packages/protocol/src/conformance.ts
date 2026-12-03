@@ -390,6 +390,11 @@ export async function runConformance(
             `a row ${who} may no longer see must reach them as a tombstone`,
           );
         }
+        const fresh = await drain(a2, scopeA, 0, epoch);
+        expect(
+          !fresh.rows.includes(noteId(note)) && !fresh.deleted.includes(noteId(note)),
+          "a bootstrap after a revoke carries nothing about the row, not even a tombstone",
+        );
         const kept = await drain(a, scopeA, before.seq, epoch);
         expect(
           kept.rows.includes(noteId(note)) && !kept.deleted.includes(noteId(note)),
