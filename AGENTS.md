@@ -30,7 +30,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 
 - Branch first, from `beta`; PR into `beta`. `beta` is released onto `main` as a tagged release (version tag + changelog). Conventional commits.
 - Test first for logic. Run lint, typecheck and the touched tests before you say it is done.
-- A new package builds to `dist`, joins the shared version (the fixed group in `.changeset/config.json` and `PACKAGES` in `scripts/release.ts`), and is covered by the release gate (D18).
+- A new package builds to `dist`, joins the shared version (add it to the fixed group in `.changeset/config.json`; `pnpm lint` fails until it is), and is covered by the release gate (D18).
 - The protocol is the contract. A behaviour change lands in `docs/protocol.md` and the conformance suite first, then in the client and every adapter.
 - An adapter never decides who may see or change a row. It calls the host app's own scope and permission hooks.
 - Harvest before writing: the decisions file lists the code in Ollie's other repos to port. Copy it in with its tests; do not import across repos.

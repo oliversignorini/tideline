@@ -48,6 +48,17 @@ describe("foldChangelog", () => {
   });
 });
 
+describe("foldChangelog on the first release", () => {
+  it("adds the first version under the intro", () => {
+    const out = foldChangelog("# Changelog\n\nIntro.\n", "0.1.0", [
+      ["@tideline/protocol", "# @tideline/protocol\n\n## 0.1.0\n\n### Minor Changes\n\n- First.\n"],
+    ]);
+    expect(out).toBe(
+      "# Changelog\n\nIntro.\n\n## 0.1.0\n\n### @tideline/protocol\n\n#### Minor Changes\n\n- First.\n",
+    );
+  });
+});
+
 describe("needsChangeset", () => {
   it("asks for one when package source changes", () => {
     expect(needsChangeset(["packages/client/src/client.ts"])).toBe(true);

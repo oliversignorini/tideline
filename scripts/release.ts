@@ -5,20 +5,22 @@
 //   node scripts/release.ts needs-changeset <base>
 //                                         fails when this branch changes a package without a changeset
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const repo = resolve(import.meta.dirname, "..");
-// The published JS packages: the fixed group in .changeset/config.json.
-const PACKAGES = [
-  "packages/protocol",
-  "packages/client",
-  "packages/react",
-  "packages/vue",
-  "adapters/drizzle",
-  "adapters/supabase",
-];
+const read = (path: string) => readFileSync(join(repo, path), "utf8");
+const manifest = (dir: string) =>
+  JSON.parse(read(`${dir}/package.json`)) as { name: string; version: string; private?: boolean };
+// The published JS packages: every non-private manifest under packages/ and adapters/. The
+// fixed group in .changeset/config.json must name the same set (`check`).
+const PACKAGES = ["packages", "adapters"].flatMap((top) =>
+  readdirSync(join(repo, top))
+    .map((d) => `${top}/${d}`)
+    .filter((d) => existsSync(join(repo, d, "package.json")) && !manifest(d).private),
+);
 const DJANGO = "adapters/django";
 const PY_VERSION = /^version = "([^"]*)"$/m;
 const LOCK_ENTRY = /(name = "tideline-django"\r?\nversion = ")([^"]*)"/;
@@ -72,10 +74,6 @@ export function needsChangeset(files: string[]) {
   return files.some((f) => roots.some((r) => f.startsWith(r)) && !EXEMPT.test(f));
 }
 
-const read = (path: string) => readFileSync(join(repo, path), "utf8");
-const manifest = (dir: string) =>
-  JSON.parse(read(`${dir}/package.json`)) as { name: string; version: string };
-
 function sync() {
   const version = manifest(PACKAGES[0]).version;
   const python = setPythonVersion(
@@ -95,7 +93,9 @@ function sync() {
   for (const dir of logged) rmSync(join(repo, dir, "CHANGELOG.md"));
 }
 
-const [command, ...args] = process.argv.slice(2);
+// Only as a script, so the tests can import the functions above.
+const [command, ...args] =
+  process.argv[1] === fileURLToPath(import.meta.url) ? process.argv.slice(2) : [];
 if (command === "changeset") {
   const bin = createRequire(import.meta.url).resolve("@changesets/cli/bin.js");
   const r = spawnSync(process.execPath, [bin, ...args], { cwd: repo, stdio: "inherit" });
@@ -119,12 +119,14 @@ if (command === "changeset") {
     process.exit(1);
   }
 } else if (command === "needs-changeset") {
-  const files = execFileSync("git", ["diff", "--name-only", `${args[0]}...HEAD`], {
+  // A changeset this branch deletes does not count.
+  const files = execFileSync("git", ["diff", "--name-status", `${args[0]}...HEAD`], {
     cwd: repo,
     encoding: "utf8",
   })
     .split("\n")
-    .filter(Boolean);
+    .filter((line) => line && !/^D\t\.changeset\//.test(line))
+    .map((line) => line.split("\t").at(-1)!);
   if (needsChangeset(files)) {
     console.error("This branch changes a package but adds no changeset: run `pnpm changeset`.");
     process.exit(1);
