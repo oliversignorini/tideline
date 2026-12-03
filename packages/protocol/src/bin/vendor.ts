@@ -12,7 +12,7 @@ const SOURCES: Record<string, [from: string, to: string]> = {
   drizzle: ["adapters/drizzle/src", "drizzle"],
   django: ["adapters/django/src/tideline_django", "tideline_django"],
 };
-const SKIP = new Set(["bin", "tab-fixture", "__pycache__"]);
+const SKIP = new Set(["bin", "tab-fixture", "test-fixture", "__pycache__"]);
 const MARKER = "VENDORED.md";
 const TEST = /\.(test|spec)\.[jt]sx?$|(^|[\\/])test_[^\\/]*\.py$/;
 

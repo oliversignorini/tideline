@@ -1,9 +1,8 @@
-import "fake-indexeddb/auto";
-
 import type { Row } from "@tideline/protocol";
 import { describe, expect, it, vi } from "vitest";
 
-import { openIndexedDbStorage, openLocalStore } from "./index";
+import { openLocalStore } from "./index";
+import { drivers } from "./test-fixture/drivers";
 
 let dbCount = 0;
 const freshName = () => `tideline-test-${++dbCount}`;
@@ -15,12 +14,12 @@ const note = (id: string, title: string, version = 1): Row => ({
   data: { title },
 });
 
-async function open(name: string, schemaHash = "h1") {
-  const storage = await openIndexedDbStorage(name);
-  return { storage, store: await openLocalStore({ storage, schemaHash }) };
-}
+describe.each(drivers)("local store on $name", (driver) => {
+  async function open(name: string, schemaHash = "h1") {
+    const storage = await driver.open(name);
+    return { storage, store: await openLocalStore({ storage, schemaHash }) };
+  }
 
-describe("local store", () => {
   it("rereads its rows from disk on reload, dropping what disk doesn't have", async () => {
     const { storage, store } = await open(freshName());
     await store.write({ put: [note("a", "one"), note("b", "two")] });
@@ -109,8 +108,8 @@ describe("local store", () => {
 
   it("rejects a failed disk write, writes none of it, and keeps memory ahead", async () => {
     const { storage, store } = await open(freshName());
-    // A function can't be stored in IndexedDB, so this put fails the whole write.
-    const bad = { kind: "note", id: "b", version: 1, data: { f: () => 0 } } as Row;
+    // A value the driver can't store, so this put fails the whole write.
+    const bad = { kind: "note", id: "b", version: 1, data: { f: driver.unstorable } } as Row;
 
     await expect(
       storage.write([
