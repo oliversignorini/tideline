@@ -40,5 +40,6 @@ site_url = "http://127.0.0.1:3000"
 enable_signup = false
 
 [auth.email]
-enable_signup = false
+# true keeps the email provider (password sign-in) on; [auth] enable_signup = false still blocks sign-ups.
+enable_signup = true
 enable_confirmations = false
