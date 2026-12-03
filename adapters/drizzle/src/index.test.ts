@@ -88,6 +88,8 @@ describe("pull", () => {
       db,
       authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
       canRead: (user, scope) => READS[user]?.includes(scope) ?? false,
+      canWrite: () => false,
+      commands: {},
       rows: async (tx, scope, kind, ids) =>
         kind !== "note"
           ? []

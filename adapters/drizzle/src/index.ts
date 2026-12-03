@@ -1,11 +1,30 @@
-// The Drizzle adapter on Postgres: the change log and the pull route (docs/protocol.md, "Pull"). Push and stream: #22.
-import { and, desc, eq, gt, gte, inArray, max, sql } from "drizzle-orm";
+// The Drizzle adapter on Postgres: the change log and the pull, push and stream routes (docs/protocol.md).
+import { and, desc, eq, gt, gte, inArray, max, or, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT, PgTransaction } from "drizzle-orm/pg-core";
 
-import type { ErrorCode, PullQuery, PullResponse, Scope } from "@tideline/protocol";
-import { parsePullQuery } from "@tideline/protocol/server";
+import type {
+  Command,
+  ErrorCode,
+  PullQuery,
+  PullResponse,
+  Receipt,
+  RowRef,
+  Scope,
+} from "@tideline/protocol";
+import {
+  CommandError,
+  parsePullQuery,
+  parsePush,
+  parseStreamQuery,
+} from "@tideline/protocol/server";
 
-import { tidelineChanges as changes, tidelineCounters as counters } from "./schema.ts";
+import {
+  tidelineChanges as changes,
+  tidelineCounters as counters,
+  tidelineReceipts as receipts,
+} from "./schema.ts";
+
+export { CommandError };
 
 // Any Drizzle Postgres driver: node-postgres, Neon, PGlite.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -67,12 +86,27 @@ export async function bumpEpoch(tx: Tx, scope: Scope): Promise<void> {
     .onConflictDoUpdate({ target: counters.scope, set: { epoch: sql`gen_random_uuid()::text` } });
 }
 
+/**
+ * A host command, run in its own savepoint of the command's transaction. It writes through the
+ * host's services (each calling `recordChange` with this `tx`) and throws `CommandError` to refuse;
+ * a refusal or any other throw rolls back only its writes.
+ */
+export type CommandHandler<User> = (
+  tx: Tx,
+  args: Record<string, unknown>,
+  caller: { user: User; scope: Scope },
+) => Promise<Record<string, unknown> | void>;
+
 export interface TidelineOptions<User> {
   db: Db;
   /** The host app's sign-in: the caller, or null (or undefined) for 401. */
   authenticate(req: Request): Awaitable<User | null | undefined>;
   /** The host app's scope hook: may this caller read (and so sync) this scope? */
   canRead(user: User, scope: Scope): Awaitable<boolean>;
+  /** The host app's write hook, asked once per push. Handlers still decide per row. */
+  canWrite(user: User, scope: Scope): Awaitable<boolean>;
+  /** The command registry: name → handler. */
+  commands: Record<string, CommandHandler<User>>;
   /** The host app's rows of one kind in a scope, by id, as the client sees them. An id it leaves out no longer exists: a tombstone. */
   rows(
     tx: Tx,
@@ -83,12 +117,24 @@ export interface TidelineOptions<User> {
 }
 
 const EMPTY_EPOCH = "empty";
+/** A quiet stream's ping, and how often it re-reads every scope (a write from another process). */
+const HEARTBEAT_MS = 15_000;
 const fail = (status: number, code: ErrorCode, message: string) =>
   Response.json({ error: { code, message } }, { status });
 
-/** Next route handlers for `{base}/pull`: mount at `app/<base>/[...path]/route.ts`. */
+/** A lost connection, a deadlock or a serialization failure: says nothing about the command. */
+function transient(e: unknown): boolean {
+  for (let x = e as { code?: unknown; cause?: unknown } | undefined; x; x = x.cause as typeof x)
+    if (typeof x.code === "string") return /^(08|40|53|57)/.test(x.code);
+  return false;
+}
+
+/** Next route handlers for `{base}/pull`, `/push` and `/stream`: mount at `app/<base>/[...path]/route.ts`. */
 export function createTideline<User>(options: TidelineOptions<User>) {
   const { db } = options;
+  // In-process pokes: a push wakes this instance's streams. Other writers reach them at a heartbeat.
+  const streams = new Set<(scope: Scope) => void>();
+  const poke = (scope: Scope) => streams.forEach((wake) => wake(scope));
 
   async function pull(q: PullQuery): Promise<PullResponse> {
     const { scope, limit = 500 } = q;
@@ -157,22 +203,249 @@ export function createTideline<User>(options: TidelineOptions<User>) {
     );
   }
 
+  /** The based-on rows' current versions when any moved, else null. */
+  async function conflicts(tx: Tx, scope: Scope, refs: RowRef[]): Promise<RowRef[] | null> {
+    if (!refs.length) return null;
+    // Holds the scope's counter lock: every write to the scope takes it in recordChange, so none
+    // lands between this check and the commit.
+    await tx
+      .insert(counters)
+      .values({ scope })
+      .onConflictDoUpdate({ target: counters.scope, set: { lastSeq: counters.lastSeq } });
+    const current = await tx
+      .selectDistinctOn([changes.kind, changes.objectId], {
+        kind: changes.kind,
+        id: changes.objectId,
+        version: changes.version,
+      })
+      .from(changes)
+      .where(
+        and(
+          eq(changes.scope, scope),
+          or(...refs.map((r) => and(eq(changes.kind, r.kind), eq(changes.objectId, r.id)))),
+        ),
+      )
+      .orderBy(changes.kind, changes.objectId, desc(changes.seq));
+    const at = (r: RowRef) => current.find((c) => c.kind === r.kind && c.id === r.id);
+    if (refs.every((r) => at(r)?.version === r.version)) return null;
+    return refs.flatMap((r) => at(r) ?? []);
+  }
+
+  /** Runs one command in the claim's transaction and answers its receipt. */
+  async function execute(tx: Tx, user: User, scope: Scope, c: Command): Promise<Receipt> {
+    const handler = Object.hasOwn(options.commands, c.name) ? options.commands[c.name] : undefined;
+    if (!handler) return { id: c.id, status: "rejected", code: "unknown_command" };
+    const current = await conflicts(tx, scope, c.base_versions ?? []);
+    if (current) {
+      const message = "Someone changed this first.";
+      return {
+        id: c.id,
+        status: "conflicted",
+        code: "version_conflict",
+        message,
+        result: { current },
+      };
+    }
+    let result: Record<string, unknown> | void;
+    try {
+      result = await tx.transaction(async (savepoint) => {
+        const r = await handler(savepoint, c.args, { user, scope });
+        // Fails here, not at the receipt's write, so it is internal_error and its writes roll back.
+        JSON.stringify(r);
+        return r;
+      });
+    } catch (e) {
+      if (e instanceof CommandError)
+        return {
+          id: c.id,
+          status: e.status,
+          code: e.code,
+          ...(e.message && { message: e.message }),
+        };
+      // Fail the push so the client resends it: the receipts before it committed.
+      if (transient(e)) throw e;
+      // A bug, not the command's fault: a 500 would have the client resend it forever.
+      console.error(`tideline command ${c.id} (${c.name}) failed`, e);
+      return { id: c.id, status: "rejected", code: "internal_error" };
+    }
+    const [counter] = await tx
+      .select({ seq: counters.lastSeq })
+      .from(counters)
+      .where(eq(counters.scope, scope));
+    return { id: c.id, status: "accepted", seq: counter?.seq ?? 0, ...(result && { result }) };
+  }
+
+  /** One command's receipt: its first one if its id was seen, else what running it now does. */
+  async function apply(user: User, scope: Scope, c: Command, writable: boolean): Promise<Receipt> {
+    const seen = async (q: Db | Tx): Promise<Receipt | undefined> => {
+      const [r] = await q.select().from(receipts).where(eq(receipts.commandId, c.id));
+      // Never reveal another scope's receipt.
+      if (r && r.scope !== scope)
+        return { id: c.id, status: "rejected", code: "command_id_in_use" };
+      return r?.receipt;
+    };
+    // Not stored: nothing ran, so it may run once the caller can write.
+    if (!writable)
+      return (await seen(db)) ?? { id: c.id, status: "rejected", code: "permission_denied" };
+    return db.transaction(async (tx) => {
+      // skiff's transactional claim: a concurrent replay blocks on the key until this transaction
+      // commits (then replays its receipt) or rolls back (then runs itself). Nothing half-claimed.
+      const placeholder: Receipt = { id: c.id, status: "rejected", code: "internal_error" };
+      const claimed = await tx
+        .insert(receipts)
+        .values({ commandId: c.id, scope, receipt: placeholder })
+        .onConflictDoNothing()
+        .returning({ id: receipts.commandId });
+      if (!claimed.length) return (await seen(tx))!;
+      const receipt = await execute(tx, user, scope, c);
+      await tx.update(receipts).set({ receipt }).where(eq(receipts.commandId, c.id));
+      return receipt;
+    });
+  }
+
+  /** Where `scope` is now, as pull would say it: its last change's `seq`, and its epoch. */
+  async function position(scope: Scope) {
+    const [{ seq }] = (await db
+      .select({ seq: max(changes.seq) })
+      .from(changes)
+      .where(eq(changes.scope, scope))) as [{ seq: number | null }];
+    const [counter] = await db
+      .select({ epoch: counters.epoch })
+      .from(counters)
+      .where(eq(counters.scope, scope));
+    return { scope, seq: seq ?? 0, epoch: counter?.epoch ?? EMPTY_EPOCH };
+  }
+
+  /**
+   * The SSE body: one `seq` event per scope on open, then one each time a scope's position moves,
+   * and a ping when quiet. A poke carries nothing: the stream reads the log, so a lost one costs
+   * at most a heartbeat.
+   */
+  function stream(scopes: Scope[], signal: AbortSignal): Response {
+    const encoder = new TextEncoder();
+    let closed = false;
+    const poked = new Set<Scope>();
+    let wake = () => {};
+    const listener = (scope: Scope) => {
+      if (scopes.includes(scope)) poked.add(scope);
+      wake();
+    };
+    const close = () => {
+      closed = true;
+      wake();
+    };
+    signal.addEventListener("abort", close);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const write = (text: string) => controller.enqueue(encoder.encode(text));
+        streams.add(listener);
+        void (async () => {
+          const sent = new Map<Scope, string>();
+          let due = scopes;
+          let readAllAt = Date.now();
+          try {
+            // Bytes at once, so a proxy in front sees the stream open.
+            write(": connected\n\n");
+            while (!closed) {
+              for (const scope of due) {
+                const now = await position(scope);
+                const at = `${now.seq} ${now.epoch}`;
+                if (closed || sent.get(scope) === at) continue;
+                sent.set(scope, at);
+                write(`event: seq\ndata: ${JSON.stringify(now)}\n\n`);
+              }
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const woke =
+                poked.size > 0 ||
+                closed ||
+                (await new Promise<boolean>((resolve) => {
+                  wake = () => resolve(true);
+                  timer = setTimeout(() => resolve(false), HEARTBEAT_MS);
+                }));
+              clearTimeout(timer);
+              if (closed) break;
+              if (!woke) write(": ping\n\n");
+              // Every scope is re-read once a heartbeat, however busy the others are.
+              if (!woke || Date.now() - readAllAt >= HEARTBEAT_MS) {
+                due = scopes;
+                readAllAt = Date.now();
+              } else due = [...poked];
+              poked.clear();
+            }
+          } catch (e) {
+            // A failed read ends the stream: the client counts it as down and polls.
+            if (!closed) controller.error(e);
+          } finally {
+            streams.delete(listener);
+            signal.removeEventListener("abort", close);
+          }
+        })();
+      },
+      cancel: close,
+    });
+    return new Response(body, {
+      headers: {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache, no-transform",
+        // Tells a reverse proxy not to buffer it.
+        "x-accel-buffering": "no",
+      },
+    });
+  }
+
+  /** Signs the caller in, or the 401 to send. */
+  async function signIn(req: Request): Promise<User | Response> {
+    const user = await options.authenticate(req);
+    return user == null ? fail(401, "unauthenticated", "Sign in first.") : user;
+  }
+  const forbidden = () => fail(403, "scope_forbidden", "You can't read this scope.");
+  const failed = (route: string, e: unknown) => {
+    console.error(`tideline ${route} failed`, e);
+    return fail(500, "internal_error", "Something went wrong.");
+  };
+
   async function GET(req: Request): Promise<Response> {
     try {
       const url = new URL(req.url);
-      if (!url.pathname.endsWith("/pull")) return new Response(null, { status: 404 });
-      const user = await options.authenticate(req);
-      if (user == null) return fail(401, "unauthenticated", "Sign in first.");
+      const route = url.pathname.split("/").at(-1);
+      if (route !== "pull" && route !== "stream") return new Response(null, { status: 404 });
+      const user = await signIn(req);
+      if (user instanceof Response) return user;
+      if (route === "stream") {
+        const scopes = parseStreamQuery(url.searchParams);
+        if (!scopes) return fail(400, "invalid_request", "Malformed stream query.");
+        for (const scope of scopes) if (!(await options.canRead(user, scope))) return forbidden();
+        return stream([...new Set(scopes)], req.signal);
+      }
       const query = parsePullQuery(url.searchParams);
       if (!query) return fail(400, "invalid_request", "Malformed pull query.");
-      if (!(await options.canRead(user, query.scope)))
-        return fail(403, "scope_forbidden", "You can't read this scope.");
+      if (!(await options.canRead(user, query.scope))) return forbidden();
       return Response.json(await pull(query));
     } catch (e) {
-      console.error("tideline pull failed", e);
-      return fail(500, "internal_error", "Something went wrong.");
+      return failed("GET", e);
     }
   }
 
-  return { GET };
+  async function POST(req: Request): Promise<Response> {
+    try {
+      if (!new URL(req.url).pathname.endsWith("/push")) return new Response(null, { status: 404 });
+      const user = await signIn(req);
+      if (user instanceof Response) return user;
+      const push = await parsePush(req);
+      if (push instanceof Response) return push;
+      if (!(await options.canRead(user, push.scope))) return forbidden();
+      const writable = await options.canWrite(user, push.scope);
+      // In order, each in its own transaction: a later command may depend on an earlier one.
+      const results: Receipt[] = [];
+      for (const c of push.commands) {
+        results.push(await apply(user, push.scope, c, writable));
+        if (results.at(-1)!.status === "accepted") poke(push.scope);
+      }
+      return Response.json({ results });
+    } catch (e) {
+      return failed("push", e);
+    }
+  }
+
+  return { GET, POST };
 }
