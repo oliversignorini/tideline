@@ -1,0 +1,22 @@
+{
+  "name": "tideline/laravel",
+  "description": "Laravel adapter for the tideline sync protocol.",
+  "type": "library",
+  "license": "proprietary",
+  "require": {
+    "php": "^8.4",
+    "laravel/framework": "^13.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "Tideline\\Laravel\\": "src/"
+    }
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Tideline\\Laravel\\TidelineServiceProvider"
+      ]
+    }
+  }
+}

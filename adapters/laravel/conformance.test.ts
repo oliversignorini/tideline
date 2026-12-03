@@ -22,7 +22,7 @@ async function serve() {
   container = docker("run", "-d", "-p", "127.0.0.1::8000", image);
   // "127.0.0.1:49153"
   const url = `http://${docker("port", container, "8000").split("\n")[0]}/api/tideline`;
-  for (const deadline = Date.now() + 30_000; ; ) {
+  for (const deadline = Date.now() + 30_000; ;) {
     const up = await fetch(`${url}/pull?scope=a`).then(
       (r) => r.status === 401,
       () => false,
