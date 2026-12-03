@@ -79,6 +79,17 @@ describe("recordChange", () => {
     ]);
     expect(await write("a", 1, "back")).toEqual({ seq: 3, version: 3 });
   });
+
+  it("logs nothing for a row created and deleted in one transaction", async () => {
+    await write("a", 1, "one");
+    await db.transaction(async (tx) => {
+      await recordChange(tx, { scope: "a", kind: "note", id: id(2) });
+      await recordChange(tx, { scope: "a", kind: "note", id: id(2), deleted: true });
+    });
+    const log = await db.select().from(tidelineSchema.tidelineChanges);
+    expect(log.map((e) => [e.objectId, e.version, e.deleted])).toEqual([[id(1), 1, false]]);
+    expect(await write("a", 2, "two")).toMatchObject({ version: 1 });
+  });
 });
 
 describe("pull", () => {
@@ -223,6 +234,10 @@ describe("push", () => {
           await recordChange(tx, { scope, kind: "note", id: String(args.id) });
           return { id: args.id };
         },
+        "notes.flash": async (tx, args, { scope }) => {
+          await recordChange(tx, { scope, kind: "note", id: String(args.id) });
+          await recordChange(tx, { scope, kind: "note", id: String(args.id), deleted: true });
+        },
       },
     });
   const push = async (commands: Command[], auth = "Bearer ann", scope = "a") => {
@@ -248,6 +263,30 @@ describe("push", () => {
       { id: id(101), status: "accepted", seq: 1, result: { id: id(1) } },
       { id: id(102), status: "accepted", seq: 2, result: { id: id(2) } },
     ]);
+  });
+
+  it("answers a command that left no change with the log's last seq, so a pull reaches it", async () => {
+    await push([create(1)]);
+    const flash = { id: id(150), name: "notes.flash", args: { id: id(2) } };
+    expect(await push([flash])).toEqual([{ id: id(150), status: "accepted", seq: 1 }]);
+  });
+
+  it("fails the push, so the client resends, when a claimed receipt is not there to replay", async () => {
+    // A receipt that vanished after its claim: the insert conflicts in spirit but nothing is visible.
+    await db.execute(
+      "create function skip() returns trigger language plpgsql as $$ begin return null; end $$",
+    );
+    await db.execute(
+      "create trigger skip before insert on tideline_receipts for each row execute function skip()",
+    );
+    const res = await tideline().POST(
+      new Request("http://app/api/tideline/push", {
+        method: "POST",
+        headers: { authorization: "Bearer ann" },
+        body: JSON.stringify({ scope: "a", commands: [create(1)] }),
+      }),
+    );
+    expect(res.status).toBe(500);
   });
 
   it("replays a seen command id's first receipt without running it again", async () => {
