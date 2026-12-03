@@ -1,5 +1,5 @@
 // The Drizzle adapter on Postgres: the change log and the pull route (docs/protocol.md, "Pull"). Push and stream: #22.
-import { and, desc, eq, gt, inArray, max, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, max, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT, PgTransaction } from "drizzle-orm/pg-core";
 
 import type { ErrorCode, PullQuery, PullResponse, Scope } from "@tideline/protocol";
@@ -15,17 +15,33 @@ export type Tx = PgTransaction<PgQueryResultHKT, any, any>;
 
 type Awaitable<T> = T | Promise<T>;
 
+// The changes each open transaction has recorded, so a row recorded twice in one gets one entry.
+const recorded = new WeakMap<Tx, Map<string, { seq: number; version: number }>>();
+
 /**
  * Numbers one change to a row: the scope's next `seq` and the row's next version. Call it in the
- * transaction that writes the row, once per row per command; a delete passes `deleted: true` and is
- * the row's tombstone. It locks the scope's
- * counter row until that transaction commits, so `seq` rises in commit order.
+ * transaction that writes the row; a delete passes `deleted: true` and is the row's tombstone. A
+ * row recorded again in the same transaction keeps its entry (one version per command) and takes
+ * the later `deleted`. It locks the scope's counter row until that transaction commits, so `seq`
+ * rises in commit order. Run it at READ COMMITTED (Postgres' default): at REPEATABLE READ or
+ * SERIALIZABLE, two writers to one scope fail with a serialization error and the host retries.
  */
 export async function recordChange(
   tx: Tx,
   change: { scope: Scope; kind: string; id: string; deleted?: boolean },
 ): Promise<{ seq: number; version: number }> {
   const { scope, kind, id, deleted = false } = change;
+  const mine = recorded.get(tx) ?? new Map<string, { seq: number; version: number }>();
+  recorded.set(tx, mine);
+  const key = JSON.stringify([scope, kind, id]);
+  const again = mine.get(key);
+  if (again) {
+    await tx
+      .update(changes)
+      .set({ deleted })
+      .where(and(eq(changes.scope, scope), eq(changes.seq, again.seq)));
+    return again;
+  }
   const [{ seq }] = (await tx
     .insert(counters)
     .values({ scope, lastSeq: 1 })
@@ -39,6 +55,7 @@ export async function recordChange(
   ];
   const version = (last ?? 0) + 1;
   await tx.insert(changes).values({ scope, seq, kind, objectId: id, version, deleted });
+  mine.set(key, { seq, version });
   return { seq, version };
 }
 
@@ -56,7 +73,7 @@ export interface TidelineOptions<User> {
   authenticate(req: Request): Awaitable<User | null | undefined>;
   /** The host app's scope hook: may this caller read (and so sync) this scope? */
   canRead(user: User, scope: Scope): Awaitable<boolean>;
-  /** The host app's rows of one kind in a scope, by id, as the client sees them. Deletes come from the log, so a missing live id is left out, never tombstoned. */
+  /** The host app's rows of one kind in a scope, by id, as the client sees them. An id it leaves out no longer exists: a tombstone. */
   rows(
     tx: Tx,
     scope: Scope,
@@ -80,24 +97,35 @@ export function createTideline<User>(options: TidelineOptions<User>) {
       async (tx) => {
         const [counter] = await tx.select().from(counters).where(eq(counters.scope, scope));
         // A scope nothing has written to yet: no counter row, and nothing to start over from.
-        const { lastSeq, epoch } = counter ?? { lastSeq: 0, epoch: EMPTY_EPOCH };
+        const { epoch } = counter ?? { epoch: EMPTY_EPOCH };
         const asked = q.since ?? 0;
-        const reset = asked > 0 && (q.epoch !== epoch || asked > lastSeq);
+        // Past the log's end: the data was restored to an earlier point.
+        const ahead = async () =>
+          !(
+            await tx
+              .select({ seq: changes.seq })
+              .from(changes)
+              .where(and(eq(changes.scope, scope), gte(changes.seq, asked)))
+              .limit(1)
+          ).length;
+        const reset = asked > 0 && (q.epoch !== epoch || (await ahead()));
         const since = reset ? 0 : asked;
-        const page = await tx
+        const entries = await tx
           .select({ seq: changes.seq, kind: changes.kind, id: changes.objectId })
           .from(changes)
           .where(and(eq(changes.scope, scope), gt(changes.seq, since)))
           .orderBy(changes.seq)
-          .limit(limit);
+          .limit(limit + 1);
+        const page = entries.slice(0, limit);
         const seq = page.at(-1)?.seq ?? since;
 
+        // The rows this page names, by kind, in first-change order (a Set as an ordered set).
         const byKind = new Map<string, Set<string>>();
         for (const e of page) byKind.set(e.kind, (byKind.get(e.kind) ?? new Set()).add(e.id));
-        const latest = new Map<string, { version: number; deleted: boolean }>();
-        const live = new Map<string, Record<string, unknown>>();
+        const rows: PullResponse["rows"] = [];
+        const deleted: PullResponse["deleted"] = [];
         for (const [kind, ids] of byKind) {
-          const entries = await tx
+          const latest = await tx
             .selectDistinctOn([changes.objectId], {
               id: changes.objectId,
               version: changes.version,
@@ -112,21 +140,18 @@ export function createTideline<User>(options: TidelineOptions<User>) {
               ),
             )
             .orderBy(changes.objectId, desc(changes.seq));
-          for (const { id, ...e } of entries) latest.set(`${kind}:${id}`, e);
-          for (const r of await options.rows(tx, scope, kind, [...ids]))
-            live.set(`${kind}:${r.id}`, r.data);
+          const versions = new Map(latest.map((e) => [e.id, e]));
+          const live = new Map(
+            (await options.rows(tx, scope, kind, [...ids])).map((r) => [r.id, r.data]),
+          );
+          for (const id of ids) {
+            const { version, deleted: gone } = versions.get(id)!;
+            const data = live.get(id);
+            if (gone || !data) deleted.push({ kind, id, version });
+            else rows.push({ kind, id, version, data });
+          }
         }
-
-        const rows: PullResponse["rows"] = [];
-        const deleted: PullResponse["deleted"] = [];
-        for (const k of new Set(page.map((e) => `${e.kind}:${e.id}`))) {
-          const [kind, id] = k.split(/:(.*)/) as [string, string];
-          const { version, deleted: gone } = latest.get(k)!;
-          const data = live.get(k);
-          if (gone) deleted.push({ kind, id, version });
-          else if (data) rows.push({ kind, id, version, data });
-        }
-        return { scope, seq, epoch, has_more: seq < lastSeq, reset, rows, deleted };
+        return { scope, seq, epoch, has_more: entries.length > limit, reset, rows, deleted };
       },
       { isolationLevel: "repeatable read", accessMode: "read only" },
     );
