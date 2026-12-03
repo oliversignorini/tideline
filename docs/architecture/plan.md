@@ -36,13 +36,30 @@ Read `decisions.md` first. Each issue is one session and one PR into `beta`.
 
 - **Checkpoint M3 (#25).** Ollie runs the same demo against Django and against Next, and decides the pilot product and how apps install tideline.
 
+## Publishing
+
+Decision D18: tideline installs from public packages, not copied-in source. The engine is versioned packages; the app-side glue is scaffolded files the app owns.
+
+20. **#76 Record the decision and the package conventions.** D18 here and in `decisions.md`, the package rule in `AGENTS.md`. Done when: the three docs agree. Blocked by: Checkpoint M3
+21. **#77 Build each package to `dist`.** ESM plus types, publishable manifests, `pnpm pack:check` in CI; the wheel checked too. Done when: `pnpm pack:check` passes locally and in CI. Blocked by: 20
+22. **#78 One version for every package.** Changesets as one fixed group, `tideline-django` kept on the same number, one changelog. Done when: `pnpm changeset version` moves all five packages together and a hand-edited mismatch fails CI. Blocked by: 21
+23. **#79 Protocol version check on connect.** A protocol version in `docs/protocol.md` and the conformance suite, then the reference server, client and both adapters; a mismatch stops syncing and shows in the sync status. Done when: the suite passes on all three backends with the new checks. Blocked by: 20
+24. **#80 Claim the package names and set up trusted publishing.** Ollie's: npm org, PyPI pending publisher, the `release` environment. Done when: the issue names the scope to use. Blocked by: —
+25. **#81 Release workflow.** On a version tag: the conformance gate on the reference server and every adapter, then publish to npm and PyPI by trusted publishing; a dry-run mode; `docs/releasing.md`. Done when: a dry run is green, and after #80 `0.1.0` of all five packages is published. Blocked by: 21, 22, 23, 24
+26. **#82 `@tideline/cli init`.** Scaffolds the app-side glue for Django and Drizzle; never overwrites. Done when: on scratch copies of keel and skiff, `init` plus the three hooks makes the demo resource sync. Blocked by: 21
+27. **#83 Install guides on the published packages.** Install, `init`, fill the hooks; an Upgrading page; `pnpm vendor` deleted. Done when: each guide's scripted run passes against the published `0.1.0`. Blocked by: 25, 26
+
+- **Checkpoint Publishing (#84).** Ollie installs tideline into fresh keel and skiff copies from the public registries, sees the demo sync, and says go on the sireline pilot.
+
 ## M4. The other stacks
 
-20. **#26 Supabase adapter.** Commands go through the app's API layer, never direct table writes; tombstones come from the change log, not Realtime. Done when: the conformance suite passes against a Supabase demo. Blocked by: Checkpoint M3
-21. **#27 Laravel adapter.** Migrations, a `recordChange` helper, routes, policy hooks. Done when: the conformance suite passes against a Laravel demo. Blocked by: Checkpoint M3
-22. **#28 Vue bindings.** The same four pieces as the React bindings, as composables. Done when: the demo's Vue twin passes the same browser test. Blocked by: Checkpoint M3
-23. **#29 SQLite storage driver for Expo.** A second driver behind the storage interface, so sireline's phone app can move onto tideline. Done when: the local store and outbox tests pass on the SQLite driver. Blocked by: Checkpoint M3
-24. **#48 Per-row visibility.** Two people in one scope can be allowed different rows: pull filters by a host hook, a row that stops being visible leaves that device without a whole-scope reset, and writes to unseen rows are refused. Protocol, reference server and conformance first; each adapter gets a follow-up. Needed in all projects (Ollie, 2026-12-01). Done when: the new conformance checks pass against the reference server and each tamper fails exactly its check. Blocked by: Checkpoint M3
-25. **#50 Partial sync.** Each kind declares how it loads: eager (with the scope, as today), windowed (only open or recent rows) or on demand (fetched when asked for, then kept current). Pull sends only what the client holds; rows enter and leave a window without a scope reset; the device copy stays bounded. Protocol, reference server, conformance and client first; each adapter gets a follow-up. Designed together with #48. Done when: the new conformance checks pass against the reference server, each tamper fails exactly its check, and client tests show a windowed and an on-demand kind staying current. Blocked by: Checkpoint M3, 24
+M4's packages (#26 to #29) follow the Publishing conventions from the start: each builds to `dist`, joins the shared version, and is covered by the release gate (D18).
+
+28. **#26 Supabase adapter.** Commands go through the app's API layer, never direct table writes; tombstones come from the change log, not Realtime. Done when: the conformance suite passes against a Supabase demo. Blocked by: Checkpoint M3
+29. **#27 Laravel adapter.** Migrations, a `recordChange` helper, routes, policy hooks. Done when: the conformance suite passes against a Laravel demo. Blocked by: Checkpoint M3
+30. **#28 Vue bindings.** The same four pieces as the React bindings, as composables. Done when: the demo's Vue twin passes the same browser test. Blocked by: Checkpoint M3
+31. **#29 SQLite storage driver for Expo.** A second driver behind the storage interface, so sireline's phone app can move onto tideline. Done when: the local store and outbox tests pass on the SQLite driver. Blocked by: Checkpoint M3
+32. **#48 Per-row visibility.** Two people in one scope can be allowed different rows: pull filters by a host hook, a row that stops being visible leaves that device without a whole-scope reset, and writes to unseen rows are refused. Protocol, reference server and conformance first; each adapter gets a follow-up. Needed in all projects (Ollie, 2026-12-01). Done when: the new conformance checks pass against the reference server and each tamper fails exactly its check. Blocked by: Checkpoint M3
+33. **#50 Partial sync.** Each kind declares how it loads: eager (with the scope, as today), windowed (only open or recent rows) or on demand (fetched when asked for, then kept current). Pull sends only what the client holds; rows enter and leave a window without a scope reset; the device copy stays bounded. Protocol, reference server, conformance and client first; each adapter gets a follow-up. Designed together with #48. Done when: the new conformance checks pass against the reference server, each tamper fails exactly its check, and client tests show a windowed and an on-demand kind staying current. Blocked by: Checkpoint M3, 32
 
 - **Checkpoint M4 (#30).** Ollie picks which products adopt it next.
