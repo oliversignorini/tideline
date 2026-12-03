@@ -2,7 +2,7 @@
 
 A keel app (Django API, Next.js web behind its `/api/v1` proxy, Redis) gets the Django adapter in `apps/api` and the React bindings in `apps/web`. The first screen to convert is the widgets list, `/[org]/widgets`: the template's reference resource, shared by an organisation's members. Afterwards it reads from the browser's copy, deletes at once, works offline, and shows a widget created or changed anywhere (another window, the API, the edit page) within a second.
 
-Read `docs/architecture/decisions.md` first for the words: scope, command, applier, change log. `GLOSSARY.md` has the rest. Why the routes split the way they do: [the keel proxy recipe](../recipes/keel-next-proxy.md). The skiff version of this guide: [skiff.md](skiff.md).
+The words scope, command, applier and change log are in [the glossary](../../GLOSSARY.md); the decisions behind them in [decisions.md](../architecture/decisions.md). Why the routes split the way they do: [the keel proxy recipe](../recipes/keel-next-proxy.md). The skiff version of this guide: [skiff.md](skiff.md).
 
 ```mermaid
 flowchart LR
@@ -497,13 +497,19 @@ type Tx = ApplierTx<typeof collections>;
 const appliers = {
   "widgets.create": (
     tx: Tx,
-    args: { id: string; name: string; description?: string; status?: string },
+    args: {
+      id: string;
+      name: string;
+      description?: string;
+      status?: string;
+      created_at: string;
+    },
   ) =>
     tx.put("widget", args.id, {
       name: args.name,
       description: args.description ?? "",
       status: args.status ?? "",
-      created_at: new Date().toISOString(),
+      created_at: args.created_at,
     }),
   "widgets.update": (tx: Tx, { id, ...patch }: { id: string } & Partial<SyncedWidget>) => {
     const widget = tx.get("widget", id);

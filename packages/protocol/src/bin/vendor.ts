@@ -17,7 +17,7 @@ const MARKER = "VENDORED.md";
 
 /** Replaces `<root>/<package's folder>` with that package's sources at commit `sha`. */
 export function vendor(root: string, pkg: string, sha: string): void {
-  const source = SOURCES[pkg];
+  const source = Object.hasOwn(SOURCES, pkg) ? SOURCES[pkg] : undefined;
   if (!source) throw new Error(`unknown package ${pkg}: one of ${Object.keys(SOURCES).join(", ")}`);
   const [from, to] = source;
   const dest = join(root, to);

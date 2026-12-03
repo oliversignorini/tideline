@@ -2,7 +2,7 @@
 
 A skiff app (Next.js, Drizzle, Postgres or Neon, Better Auth) gets the Drizzle adapter on the server and the React bindings in the browser. The first screen to convert is the notes list, `/notes`: the template's one resource, read by one user. Afterwards it reads from the browser's copy, adds a note at once, works offline, and shows a note added in another window within a second or two.
 
-Read `docs/architecture/decisions.md` first for the words: scope, command, applier, change log. `GLOSSARY.md` has the rest. The keel version of this guide: [keel.md](keel.md).
+The words scope, command, applier and change log are in [the glossary](../../GLOSSARY.md); the decisions behind them in [decisions.md](../architecture/decisions.md). The keel version of this guide: [keel.md](keel.md).
 
 ```mermaid
 flowchart LR
@@ -203,14 +203,16 @@ import { createNote, deleteNote, updateNote } from '@/lib/notes/service'
 // The services take a Db; the command's transaction runs every query they use.
 const asDb = (tx: Tx) => tx as unknown as Db
 
-/** A refused service call, as the command's receipt. */
+/** A refused service call (a 4xx), as the command's receipt. Anything else
+ * throws on, so the push fails and the browser sends the command again. */
 async function refuse<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run()
   } catch (error) {
     if (error instanceof ApiError && error.status === 404)
       throw new CommandError('not_found', 'No such note.')
-    if (error instanceof ApiError) throw new CommandError('invalid_args', error.message)
+    if (error instanceof ApiError && error.status < 500)
+      throw new CommandError('invalid_args', error.message)
     throw error
   }
 }
@@ -383,12 +385,16 @@ type Tx = ApplierTx<typeof collections>
 
 /** Each command's instant local result; the server's answer replaces it (lib/notes/sync.ts). */
 export const appliers = {
-  'notes.create': (tx: Tx, args: { id: string; title: string; body: string }) =>
+  // Pure: the caller stamps created_at when it makes the command.
+  'notes.create': (
+    tx: Tx,
+    args: { id: string; title: string; body: string; created_at: string },
+  ) =>
     tx.put('note', args.id, {
       title: args.title,
       body: args.body,
       status: 'draft',
-      created_at: new Date().toISOString(),
+      created_at: args.created_at,
     }),
   'notes.update': (tx: Tx, { id, ...patch }: { id: string } & Partial<SyncedNote>) => {
     const note = tx.get('note', id)
@@ -553,6 +559,7 @@ export function NoteForm({ scope }: { scope: string }) {
       id: crypto.randomUUID(),
       title: parsed.data.title,
       body: parsed.data.body,
+      created_at: new Date().toISOString(),
     }).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
   }
 
