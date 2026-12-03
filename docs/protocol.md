@@ -1,8 +1,8 @@
 # The tideline protocol, v1
 
-Three HTTP routes between the browser core and a server adapter: `pull` reads changes, `push` sends commands, `stream` says when to pull. This page is the contract (D6 to D12 in `architecture/decisions.md`). The schemas are `packages/protocol/src/protocol.schema.json`, the TypeScript types `packages/protocol/src/index.ts`; every JSON example below names its schema and is checked against it in a test.
+Four HTTP routes between the browser core and a server adapter: `pull` reads changes, `push` sends commands, `stream` says when to pull, `fetch` reads rows by key. This page is the contract (D6 to D12 in `architecture/decisions.md`). The schemas are `packages/protocol/src/protocol.schema.json`, the TypeScript types `packages/protocol/src/index.ts`; every JSON example below names its schema and is checked against it in a test.
 
-All bodies are JSON (`snake_case` keys). All three routes sit under one base URL the host app chooses, and use the host app's own authentication: the adapter never decides who may see or change a row, it asks the host's scope and permission hooks.
+All bodies are JSON (`snake_case` keys). All four routes sit under one base URL the host app chooses, and use the host app's own authentication: the adapter never decides who may see or change a row, it asks the host's scope and permission hooks.
 
 ## Terms
 
@@ -12,17 +12,26 @@ All bodies are JSON (`snake_case` keys). All three routes sit under one base URL
 - **Change log.** Every committed change writes `(scope, seq, kind, id, version)`. A visibility entry (below) adds the one user it is for. `seq` rises in commit order within a scope (a counter row locked by the writing transaction), so a client at `seq` N has seen every change up to N. A delete writes a tombstone entry like any other change. A row created and deleted by the same command never existed: no entry, no tombstone.
 - **Visibility.** Who may see a row within a scope the caller reads. The host app's row hook decides it per caller and row; two readers of one scope can see different rows.
 - **Epoch.** An opaque, non-empty string per scope. It changes when the scope's data is replaced (a restore, a reseed), or when a host changes who may see what and cannot name the rows it touched. A client holding an old epoch starts that scope again. A new epoch may restart `seq`, so `seq` values are only ever compared within one epoch.
+- **Load mode.** How a client holds a kind (Partial pull, below): **eager**, every row of it; **windowed**, only the rows in a window; **on demand**, only the rows it fetched by key. The client decides per kind; the server offers the windows.
+- **Window.** A named subset of one kind the host app declares (`task.open`: tasks not done), decided per row from the row as it is now.
 - **Command.** A named write. The client never sends row patches: it sends `{id, name, args, base_versions}` and the server runs its own service function for `name`. The client runs a local applier for the same name so the result shows at once.
 
 ## Pull
 
-`GET {base}/pull?scope=org_7f3a&since=41&epoch=e1&limit=500`. The query, as parsed:
+`GET {base}/pull?scope=org_7f3a&since=41&epoch=e1&limit=500&kinds=note,user&windows=task.open`. The query, as parsed:
 
 ```json PullQuery
-{ "scope": "org_7f3a", "since": 41, "epoch": "e1", "limit": 500 }
+{
+  "scope": "org_7f3a",
+  "since": 41,
+  "epoch": "e1",
+  "limit": 500,
+  "kinds": ["note", "user"],
+  "windows": ["task.open"]
+}
 ```
 
-`since` defaults to 0 (a bootstrap: everything), `limit` to 500. A `limit` over 2000 is read as 2000. Leave out `epoch` on a bootstrap.
+`since` defaults to 0 (a bootstrap: everything), `limit` to 500. A `limit` over 2000 is read as 2000. Leave out `epoch` on a bootstrap. `kinds` and `windows` are comma-separated lists, both optional: a pull with neither reads the whole scope; a pull with either is partial (below).
 
 The server reads the change log after `since`, at most `limit` entries, and answers with the current state of each row they name that the caller may see (Visibility, below). A row changed several times appears once. A row that no longer exists is in `deleted`.
 
@@ -60,6 +69,24 @@ The host app's row hook answers, per caller and row, whether the caller may see 
 - **Granted rows.** A row that becomes visible through a write reaches the caller with that write. One granted outside a write (a grant added, a role changed) needs a visibility entry for that user, as above.
 - **`seq`.** Still the scope's: every caller reads the same change log, so a page ends at the same `seq` for everyone. Callers who see different rows get different rows from the same pages. A receipt's `seq` still means a pull that reaches it carries the command's effects, on the rows the puller may see.
 - A host that cannot name the rows a permission change touched bumps the epoch instead, and every client of the scope starts over (below).
+
+### Partial pull
+
+A scope too large to hold whole is held in part, per kind (D21). A pull that names `kinds` or `windows` (either may be empty) asks only for those:
+
+- **`kinds`**: every row of each kind named, as a whole pull would send it.
+- **`windows`**: `kind.window` pairs (`task.open`). A row of that kind goes in `rows` only while it is in one of the windows named for its kind. A kind in `kinds` too is sent whole.
+- **Every other kind**: nothing. No rows, no tombstones, whatever the page holds. A client that never asked for a kind receives none of it.
+- **Unknown names.** A kind the server does not have is answered with nothing. A window the server does not offer is `400 invalid_request`.
+
+The rules of a whole pull hold within what was asked: Visibility first, then the window. `seq`, `limit` and `has_more` do not change: `seq` is the scope's, `limit` counts change log entries, and a page that names nothing the caller asked for still moves `seq`, so a partial client pages through the same log at the same positions as everyone else, and a receipt's `seq` means the same thing. `epoch` and `reset` work as for a whole pull.
+
+- **Entering a window.** A row that comes into a window does so by a write, which logs an entry: the pull that reaches it sends the row in `rows`.
+- **Leaving a window.** A row the page names that the caller may see, of a windowed kind, and in none of the caller's windows for it, goes in `deleted` at its current version when it was logged at or before `since` (the caller could hold it), as a revoked row does (Visibility). It still exists; it has only left this client's part, and the client drops it. A row logged only after `since` that is out of every window gets nothing. No reset, in either direction.
+- **Without a write.** Window membership is read from the row as it is now. A window that a row can leave or enter without a write (a time window, "changed in the last 30 days") needs the host to log an entry for that row at its current version when it crosses, as a visibility entry does for one user, but for everyone; otherwise clients learn of it only at the row's next write.
+- **On demand** is not a pull mode. A client holds such a kind by `fetch` (below), and once it holds any of it, names the kind in `kinds` on every pull after: the pull then sends every visible change to that kind, and the client keeps the rows it holds and the rows that fall in a set it fetched, and drops the rest. Changes cost what they cost for an eager kind; only the bootstrap is saved. The kind is never named while the scope bootstraps.
+
+A client that changes what it asks for (a new window, a new kind) bootstraps just that part from `since=0` in pulls of its own, and joins it to its other pulls once it has caught up (Loading, below). A pull from a lower `since` only sends rows again at their current state, so joining two cursors at the lower one loses nothing.
 
 ### Epoch and reset
 
@@ -180,6 +207,43 @@ The client pulls that scope when `seq` is past its own or `epoch` is not its own
 
 When the stream is down, the client polls each scope (pull every 30 seconds) and retries the stream with backoff. Any error opening the stream, a 401 included, counts as down: the next pull's 401 is what stops syncing.
 
+## Fetch
+
+`POST {base}/fetch` reads rows of a scope by key, for a kind held on demand: at most 100 keys in one request.
+
+```json FetchRequest
+{
+  "scope": "org_7f3a",
+  "keys": [
+    { "kind": "comment", "id": "0193a5e2-7c1a-7b3e-9f00-5a1d2c3b4e5f" },
+    { "kind": "attachment", "field": "task_id", "value": "0193a5e2-8d2b-7c4f-a011-6b2e3d4c5f60" }
+  ]
+}
+```
+
+- `{kind, id}`: that row.
+- `{kind, field, value}`: every row of `kind` whose `data[field]` equals `value` (a string, number or boolean): a set by key, such as every attachment of a task. An adapter may answer `400 invalid_request` for a field it does not let callers ask by.
+
+The answer is the current state of every row a key names that the caller may see (the same row hook as pull, so a key never reveals a row the caller can't), each row once, and the scope's position when it was read:
+
+```json FetchResponse
+{
+  "scope": "org_7f3a",
+  "seq": 45,
+  "epoch": "e1",
+  "rows": [
+    {
+      "kind": "comment",
+      "id": "0193a5e2-7c1a-7b3e-9f00-5a1d2c3b4e5f",
+      "version": 2,
+      "data": { "task_id": "0193a5e2-8d2b-7c4f-a011-6b2e3d4c5f60", "body": "Done." }
+    }
+  ]
+}
+```
+
+A key that names nothing is answered with nothing: the set is empty, and that is complete. A key's rows are every row it names at `seq`; from then on the pull keeps them current, as long as the client names the kind in `kinds` from before it fetched (Partial pull, above). Rows that arrive both ways keep the higher version. An `epoch` other than the client's means its copy is out of date: it drops the answer and pulls, which resets. `401`, `403 scope_forbidden` and `400 invalid_request` work as for pull.
+
 ## Errors
 
 A request that fails as a whole gets a non-2xx status and this body:
@@ -233,11 +297,21 @@ stateDiagram-v2
 
 **Many tabs.** One tab per database syncs and owns the outbox; the others hand it their commands. A follower's `run` settles like the syncing tab's own: it resolves once the command is on disk, and rejects if that disk write fails. The command then stays queued in the syncing tab's memory, shown in every tab and still pushed, but a crash before that push loses it.
 
+## Loading
+
+How the browser core holds a partial scope. Nothing here is on the wire, but every client follows it.
+
+- **Held on disk, not in memory.** A kind's rows are read from disk the first time something reads or subscribes to it. Until then a read reports "not loaded", never "empty"; then it updates like any other change.
+- **Bootstrap in order.** Eager and windowed kinds carry a priority. A scope bootstraps its first priority group, from `since=0` until `has_more` is false, and that group reads as loaded while the next ones arrive in pulls of their own. A group joins the others once caught up.
+- **What is held in full.** The client records on disk each set it holds completely: a kind or a window once its group has caught up, an on-demand key once fetched in every scope it syncs. A read answered by a complete set sends no request; one that is not starts a fetch and reports "not loaded" until it lands. The record survives a reload and goes with a reset or a `403`.
+- **Bounded.** An on-demand kind keeps at most a set number of rows: past it, the sets fetched longest ago are dropped, with every row no other set holds.
+- **Commands on rows not held** still go: an applier that throws because it read a row the client does not hold queues the command with no local effect, and the server decides.
+
 ## Conformance
 
-`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, batch too large (`413 batch_too_large` for a push over 200 commands and for one over 1 MiB), invalid input (`400 invalid_request` for a malformed pull query, push body and stream query), unknown command (a command name the app doesn't have is `rejected` with `unknown_command`, and the rest of its push still runs), filtered pull (a private note reaches neither the other writer nor the reader, not even as a tombstone), revoked row (a hidden note reaches the other writer and the reader as a tombstone, with no reset, while its owner keeps it), granted row (a private note shown later reaches them), unseen row write (the other writer's commands on a private note, with or without base versions, are `rejected` `permission_denied` with no `result`, and write nothing), limit cap (a pull asking for more than 2000 entries gets at most 2000), stream poke (one event per scope on a two-scope stream). With `TIDELINE_SEVERAL_REQUESTS=1` (`severalRequests` for `runConformance`), for an adapter whose commands may write in several requests ("Commands over several requests", above), it also checks those guarantees: own writes (a command whose second write meets a base row its first moved is accepted), moved base (a command whose base row moved is `conflicted` and writes nothing) and stopped after a write (a command rejected after its first write never makes its second, and a resend replays its receipt and runs nothing). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
+`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, batch too large (`413 batch_too_large` for a push over 200 commands and for one over 1 MiB), invalid input (`400 invalid_request` for a malformed pull query, push body and stream query), unknown command (a command name the app doesn't have is `rejected` with `unknown_command`, and the rest of its push still runs), filtered pull (a private note reaches neither the other writer nor the reader, not even as a tombstone), revoked row (a hidden note reaches the other writer and the reader as a tombstone, with no reset, while its owner keeps it), granted row (a private note shown later reaches them), unseen row write (the other writer's commands on a private note, with or without base versions, are `rejected` `permission_denied` with no `result`, and write nothing), windowed bootstrap (a pull naming only a window gets the rows in it and nothing about the rest), entering a window (a note reopened reaches a windowed pull), leaving a window (a note closed reaches it as a tombstone, with no reset), on-demand fetch (a fetch by id and by field returns the notes it names and none the caller may not see, and a pull naming the kind keeps them current), unasked kind (a pull naming other kinds gets no note, not even a tombstone), limit cap (a pull asking for more than 2000 entries gets at most 2000), stream poke (one event per scope on a two-scope stream). With `TIDELINE_SEVERAL_REQUESTS=1` (`severalRequests` for `runConformance`), for an adapter whose commands may write in several requests ("Commands over several requests", above), it also checks those guarantees: own writes (a command whose second write meets a base row its first moved is accepted), moved base (a command whose base row moved is `conflicted` and writes nothing) and stopped after a write (a command rejected after its first write never makes its second, and a resend replays its receipt and runs nothing). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
 
 - **Four users**, as `authorization` header values: `TIDELINE_AUTH_A` (default `Bearer ann`), `TIDELINE_AUTH_A2` (default `Bearer dan`), `TIDELINE_AUTH_B` (default `Bearer bob`) and `TIDELINE_AUTH_READER` (default `Bearer cat`). Users A and A2 read and write scope `TIDELINE_SCOPE_A` (default `a`) and not scope B; user B reads and writes `TIDELINE_SCOPE_B` (default `b`) and not scope A; the reader reads both and writes neither.
-- **A `note` kind** with five commands, none with base-version rules of its own: `notes.create {id, title, private?}` writes `{title}` and returns `{id}`, and with `private: true` writes `{title, private_to: <caller>}`; `notes.rename {id, title}` sets the title and keeps the rest, or rejects `not_found`; `notes.delete {id}` deletes it; `notes.hide {id}` makes it private to the caller, with a visibility entry for every other reader of the scope (the demo knows its few users; a real host names only those who lose the row); `notes.show {id}` drops `private_to`; `notes.rename_pair {ids: [id, id], title, stop?}` renames the two notes one write (one request) each, rejects `not_found` at a missing one, and with `stop: true` rejects `stopped` after the first (only for the several-request checks). `notes.create` with `private: true` over an existing note rejects `already_exists`. User A2, `private`, `notes.hide` and `notes.show` are only needed for the four visibility checks, which an adapter without per-row visibility skips (below). A note with `private_to` is visible only to that user; every other note to every reader of the scope.
+- **A `note` kind** with seven commands, none with base-version rules of its own: `notes.create {id, title, private?, done?}` writes `{title}` and returns `{id}`, with `private: true` adds `private_to: <caller>` and with `done: true` adds `done: true`; `notes.set_done {id, done}` sets `done` and keeps the rest, or rejects `not_found`; `notes.rename {id, title}` sets the title and keeps the rest, or rejects `not_found`; `notes.delete {id}` deletes it; `notes.hide {id}` makes it private to the caller, with a visibility entry for every other reader of the scope (the demo knows its few users; a real host names only those who lose the row); `notes.show {id}` drops `private_to`; `notes.rename_pair {ids: [id, id], title, stop?}` renames the two notes one write (one request) each, rejects `not_found` at a missing one, and with `stop: true` rejects `stopped` after the first (only for the several-request checks). `notes.create` with `private: true` over an existing note rejects `already_exists`. User A2, `private`, `notes.hide` and `notes.show` are only needed for the four visibility checks, which an adapter without per-row visibility skips (below). A note with `private_to` is visible only to that user; every other note to every reader of the scope. One window, `note.open`: the notes whose `done` is not `true`. The five partial checks (`PARTIAL_CHECKS`) need the window, `done`, `notes.set_done` and the fetch route; an adapter without partial sync skips them.
 
 The suite only adds notes, so it can run against a demo that already holds data, but nothing else may write to the two scopes while it runs. An adapter that does not have a rule yet can leave its checks out by name: `TIDELINE_SKIP_CHECKS` (comma-separated) for `pnpm conformance`, `skip` for `runConformance`; skipped checks are listed, never passed. It never needs an epoch bump: a stale epoch, a missing one and `since` past the last `seq` each must reset.
