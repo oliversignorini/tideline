@@ -114,8 +114,11 @@ export function createTideline<User>(options: TidelineOptions<User>) {
     // newer one costs at most a spurious conflict until the next pull brings its version.
     const db = options.client(user, {});
     const byKind = new Map<string, string[]>();
-    for (const e of page.entries)
-      if (!e.deleted) byKind.set(e.kind, [...(byKind.get(e.kind) ?? []), e.id]);
+    for (const e of page.entries) {
+      if (e.deleted) continue;
+      if (!byKind.has(e.kind)) byKind.set(e.kind, []);
+      byKind.get(e.kind)!.push(e.id);
+    }
     const live = new Map<string, Record<string, unknown>>();
     for (const [kind, ids] of byKind)
       for (let i = 0; i < ids.length; i += ROWS_BATCH)
