@@ -36,7 +36,8 @@ describe.each(Object.entries(backends))("on %s", (name, start) => {
     await browser?.close();
     await vite?.close();
     await backend?.close();
-  });
+    // Closing a browser that holds eight windows outlasts the default 10 s when every package tests at once.
+  }, 60_000);
 
   // Both pages share the backend's notes, so each titles its own with its name.
   describe.each([
