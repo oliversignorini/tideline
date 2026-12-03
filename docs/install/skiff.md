@@ -18,7 +18,7 @@ Every write to a synced table goes through the service layer, and the service re
 
 ## 1. Copy tideline in
 
-tideline is not published. Its sources are copied into the app and committed there (how apps install it is still open, `decisions.md`). From a clean checkout of tideline on `beta`, after `pnpm install`:
+tideline is not published. Its sources are copied into the app and committed there (how apps install it is still open, `decisions.md`). In a clean checkout of tideline on `beta`, after `pnpm install` there, run:
 
 ```sh
 pnpm vendor <app>/vendor/tideline protocol client react drizzle
@@ -39,6 +39,8 @@ and point the app at the copy:
 - `eslint.config.mjs`: add `'vendor/**'` to `globalIgnores`.
 - `.prettierignore`: add `vendor/`.
 
+Then `pnpm format`, so the edited files keep the repo's formatting.
+
 ## 2. Add tideline's tables
 
 At the end of `lib/db/schema.ts`:
@@ -48,7 +50,7 @@ At the end of `lib/db/schema.ts`:
 export * from '../../vendor/tideline/drizzle/schema'
 ```
 
-A relative path, not `@tideline/…`: drizzle-kit reads this file too. With `DATABASE_URL` in the shell (`set -a; . ./.env.local; set +a`), `pnpm db:generate` writes the migration.
+A relative path, not `@tideline/…`: drizzle-kit reads this file too. `pnpm db:generate` writes the migration (it reads `DATABASE_URL` from `.env.local`).
 
 Notes written before tideline have no change-log entry, so no browser would ever pull them. Right after it, add one migration that logs them: `pnpm exec drizzle-kit generate --custom --name sync_existing_notes`, and fill the file it makes:
 
@@ -484,21 +486,34 @@ function NotesList() {
         {sorted.length === 0 ? (
           <p className="text-sm text-muted-foreground">No notes yet.</p>
         ) : (
-          sorted.map((note) => (
-            <Link key={note.id} href={`/notes/${note.id}`} data-testid="note-item">
+          sorted.map((note) => {
+            const card = (
               <Card>
                 <CardHeader>
                   <div className="flex items-center justify-between gap-2">
                     <CardTitle>{note.data.title}</CardTitle>
-                    <Badge variant="secondary">{note.data.status}</Badge>
+                    <Badge variant="secondary">
+                      {note.version === 0 ? 'saving' : note.data.status}
+                    </Badge>
                   </div>
                 </CardHeader>
                 <CardContent>
                   <p className="line-clamp-2 text-sm text-muted-foreground">{note.data.body}</p>
                 </CardContent>
               </Card>
-            </Link>
-          ))
+            )
+            // Version 0: shown here but not on the server yet, so its page would 404
+            // (and Next would cache that). It becomes a link once the server has it.
+            return note.version === 0 ? (
+              <div key={note.id} data-testid="note-item">
+                {card}
+              </div>
+            ) : (
+              <Link key={note.id} href={`/notes/${note.id}`} data-testid="note-item">
+                {card}
+              </Link>
+            )
+          })
         )}
       </div>
     </>
@@ -579,13 +594,29 @@ export default async function NotesPage() {
 }
 ```
 
+A note the browser made is on the list before the server has it, and its page would 404 until then (Next would cache that 404). So a card with version 0 shows "saving" and is not a link yet. The template's e2e spec clicks a new note at once; in `e2e/skeleton.spec.ts`, make it wait for the link:
+
+```diff
+@@ test('@baseline sign up, sign in, create a note, sign out', async ({ page }) =>
+   await page.getByRole('button', { name: 'Add note' }).click()
+   await expect(page.getByText(title)).toBeVisible()
+
+-  // The note has a detail page, and its status can change from the UI.
+-  await page.getByText(title).click()
++  // The note has a detail page once the server has it, and its status can change from the UI.
++  await page.getByRole('link', { name: title }).click()
+   await expect(page.getByTestId('note-title')).toHaveText(title)
+   await page.getByRole('button', { name: 'Mark published' }).click()
+   await expect(page.getByRole('button', { name: 'Mark draft' })).toBeVisible()
+```
+
 In `app/(app)/notes/actions.ts`, delete `createNoteAction` and `CreateNoteState`, and the imports only they used (`createNoteSchema`, `createNote`). The list no longer pages: a scope syncs whole (D16).
 
 The browser's copy needs IndexedDB and Web Locks, so the page must be a secure context: `https`, or `localhost` in development. Anywhere else the copy does not open and the page says why.
 
 ## 7. Check it
 
-- `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm test:db`, `pnpm build` and `pnpm test:e2e` pass. The e2e specs drive this page through the same labels and test ids.
+- `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm test:db`, `pnpm build` and `pnpm test:e2e` pass. The e2e specs drive this page through the same labels and test ids; start the app first (`playwright.config.ts` starts none).
 - `pnpm dev`, sign up, open `/notes` in two browser windows (or a normal and a private one, signed in as the same user). A note added in one shows in the other within a couple of seconds, with no reload.
 - With the network off (DevTools, Offline), add a note: it shows at once and the status line says it is waiting. Back online, it reaches the other window.
 
