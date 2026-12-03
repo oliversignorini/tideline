@@ -1,10 +1,17 @@
-// The notes demo. Its query string settings: `./config.ts`.
+// The notes demo (`/`); `vue.ts` is its Vue twin (`/vue.html`). Its query string settings:
+// `./config.ts`.
 import { openClient } from "@tideline/client";
+import { createTideline } from "@tideline/react";
 import { useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 
 import { demoConfig } from "./config";
-import { appliers, collections, Provider, useCollection, useCommand, useSyncStatus } from "./notes";
+import { appliers, collections } from "./notes";
+
+const { Provider, useCollection, useCommand, useSyncStatus } = createTideline({
+  collections,
+  appliers,
+});
 
 const { user, scope, device, url, schemaHash, headers } = demoConfig(location.search);
 
