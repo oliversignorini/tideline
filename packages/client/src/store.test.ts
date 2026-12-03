@@ -1,9 +1,8 @@
-import "fake-indexeddb/auto";
-
 import type { Row } from "@tideline/protocol";
 import { describe, expect, it, vi } from "vitest";
 
-import { openIndexedDbStorage, openLocalStore, type LocalStore } from "./index";
+import { openLocalStore, type LocalStore } from "./index";
+import { drivers } from "./test-fixture/drivers";
 
 /** Waits until each kind is read from disk: the store reads a kind on first use. */
 const loaded = (store: LocalStore, ...kinds: string[]) =>
@@ -21,14 +20,14 @@ const note = (id: string, title: string, version = 1): Row => ({
   data: { title },
 });
 
-async function open(name: string, schemaHash = "h1") {
-  const storage = await openIndexedDbStorage(name);
-  const store = await openLocalStore({ storage, schemaHash });
-  await loaded(store, "note", "task");
-  return { storage, store };
-}
+describe.each(drivers)("local store on $name", (driver) => {
+  async function open(name: string, schemaHash = "h1") {
+    const storage = await driver.open(name);
+    const store = await openLocalStore({ storage, schemaHash });
+    await loaded(store, "note", "task");
+    return { storage, store };
+  }
 
-describe("local store", () => {
   it("rereads its rows from disk on reload, dropping what disk doesn't have", async () => {
     const { storage, store } = await open(freshName());
     await store.write({ put: [note("a", "one"), note("b", "two")] });
@@ -117,7 +116,7 @@ describe("local store", () => {
 
   it("rejects a failed disk write, writes none of it, and keeps memory ahead", async () => {
     const { storage, store } = await open(freshName());
-    // A function can't be stored in IndexedDB, so this put fails the whole write.
+    // A function can't be stored, so this put fails the whole write.
     const bad = { kind: "note", id: "b", version: 1, data: { f: () => 0 } } as Row;
 
     await expect(
@@ -131,6 +130,19 @@ describe("local store", () => {
     await expect(store.write({ put: [note("a", "one"), bad] })).rejects.toThrow();
     expect(store.collection("note").get("a")).toEqual(note("a", "one"));
     expect(await storage.getAll("rows")).toEqual([]);
+    storage.close();
+  });
+
+  it("lands writes and reads issued together, each whole", async () => {
+    const { storage } = await open(freshName());
+    const put = (id: string) =>
+      ({ type: "put", store: "rows", key: `note/${id}`, value: note(id, id) }) as const;
+    const [, , read] = await Promise.all([
+      storage.write([put("a"), put("b")]),
+      storage.write([put("c"), { type: "delete", store: "rows", key: "note/a" }]),
+      storage.getAll("rows"),
+    ]);
+    expect(read).toEqual([note("b", "b"), note("c", "c")]);
     storage.close();
   });
 

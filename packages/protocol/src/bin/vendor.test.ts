@@ -25,6 +25,7 @@ describe("vendor", () => {
     expect(copied).toContain("index.ts");
     expect(copied.some((f) => f.includes(".test."))).toBe(false);
     expect(copied.some((f) => f.startsWith("tab-fixture"))).toBe(false);
+    expect(copied.some((f) => f.startsWith("test-fixture"))).toBe(false);
 
     vendor(root, ["protocol"], "abc123");
     const protocol = files(join(root, "protocol"));
@@ -65,7 +66,7 @@ describe("vendor", () => {
   });
 
   it("refuses an unknown package", () => {
-    expect(() => vendor(fresh(), ["vue"], "abc123")).toThrow(/unknown package/);
+    expect(() => vendor(fresh(), ["svelte"], "abc123")).toThrow(/unknown package/);
     for (const name of ["constructor", "__proto__", "toString"])
       expect(() => vendor(fresh(), [name], "abc123")).toThrow(/unknown package/);
   });
@@ -73,7 +74,7 @@ describe("vendor", () => {
   it("checks every package before it replaces any", () => {
     const root = fresh();
     vendor(root, ["client"], "old");
-    expect(() => vendor(root, ["client", "vue"], "new")).toThrow(/unknown package/);
+    expect(() => vendor(root, ["client", "svelte"], "new")).toThrow(/unknown package/);
     mkdirSync(join(root, "react"));
     writeFileSync(join(root, "react", "mine.ts"), "");
     expect(() => vendor(root, ["client", "react"], "new")).toThrow(/not a tideline copy/);

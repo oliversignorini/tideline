@@ -8,7 +8,7 @@
 - **Syncing tab** (or **leader**): of the browser tabs sharing one local database, the one holding its Web Lock. It alone syncs with the server and writes to disk (D13).
 - **Follower**: any other tab on that database. It reads the leader's changes over a BroadcastChannel and sends the leader its commands.
 - **Takeover**: when the leader closes or dies, the browser frees the lock and a waiting follower becomes the leader, rereading disk first.
-- **Collection definition**: an app's statement of what one kind's rows hold, `collection<Note>()`, and how the kind loads. The data is typed only: it types appliers and the React hooks; the server still validates (D17, D21).
+- **Collection definition**: an app's statement of what one kind's rows hold, `collection<Note>()`, and how the kind loads. The data is typed only: it types appliers, the React hooks and the Vue composables; the server still validates (D17, D21).
 - **Load mode**: how a client holds a kind: eager (every row), windowed (rows in named windows) or on demand (rows fetched by key) (D21).
 - **Window**: a named subset of one kind the host declares, `task.open`, decided per row from the row as it is now. A row leaving one reaches the client as a tombstone (D21).
 - **Partial pull**: a pull naming `kinds` or `windows`; it sends nothing of any other kind (D21).

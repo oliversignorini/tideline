@@ -56,7 +56,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   await vite?.close();
-});
+  // Chromium can take past the default 10 s to close when every package tests at once.
+}, 60_000);
 
 /** Pushes straight to the server as ann: another device's write. */
 async function elsewhere(id: string, title: string) {

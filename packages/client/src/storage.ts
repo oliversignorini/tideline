@@ -1,5 +1,5 @@
 // The storage interface (D13): what the browser core keeps on disk. IndexedDB here;
-// the Expo SQLite driver (M4) implements the same four calls.
+// the Expo SQLite driver (`sqlite.ts`) implements the same four calls.
 
 /** `rows`: synced rows. `meta`: the schema hash and sync cursors. `outbox`: pending commands. */
 export type StoreName = "rows" | "meta" | "outbox";

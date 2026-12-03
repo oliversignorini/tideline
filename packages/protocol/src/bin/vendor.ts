@@ -9,11 +9,12 @@ const SOURCES: Record<string, [from: string, to: string]> = {
   protocol: ["packages/protocol/src", "protocol"],
   client: ["packages/client/src", "client"],
   react: ["packages/react/src", "react"],
+  vue: ["packages/vue/src", "vue"],
   drizzle: ["adapters/drizzle/src", "drizzle"],
   supabase: ["adapters/supabase/src", "supabase"],
   django: ["adapters/django/src/tideline_django", "tideline_django"],
 };
-const SKIP = new Set(["bin", "tab-fixture", "__pycache__"]);
+const SKIP = new Set(["bin", "tab-fixture", "test-fixture", "__pycache__"]);
 const MARKER = "VENDORED.md";
 const TEST = /\.(test|spec)\.[jt]sx?$|(^|[\\/])test_[^\\/]*\.py$/;
 
