@@ -27,7 +27,7 @@ class AppServiceProvider extends ServiceProvider
 
             return isset(self::READS[$token]) ? new GenericUser(['id' => $token]) : null;
         });
-        Gate::define('tideline.read', fn (GenericUser $user, string $scope) => in_array($scope, self::READS[$user->getAuthIdentifier()], true));
+        Gate::define('tideline.read', fn (GenericUser $user, string $scope) => in_array($scope, self::READS[$user->getAuthIdentifier()] ?? [], true));
         Gate::define('tideline.write', fn (GenericUser $user, string $scope) => in_array($scope, self::WRITES[$user->getAuthIdentifier()] ?? [], true));
 
         Tideline::rows('note', Notes::rows(...));

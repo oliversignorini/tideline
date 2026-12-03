@@ -48,9 +48,10 @@ final class Push
 
                     return self::wire($receipts()->first());
                 });
-            } catch (UniqueConstraintViolationException) {
-                // A concurrent replay of the same id committed first.
-                $existing = $receipts()->first();
+            } catch (UniqueConstraintViolationException $e) {
+                // A concurrent replay of the same id committed first; with no receipt, the
+                // violation was the host's, raised at commit: fail the push so it is resent.
+                $existing = $receipts()->first() ?? throw $e;
             }
         }
         if ($existing->scope !== $scope) {
