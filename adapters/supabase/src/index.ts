@@ -26,7 +26,9 @@ type Awaitable<T> = T | Promise<T>;
  * A host command. It writes through the host's services with `db`, the caller's own client
  * carrying the command's claim, and throws `CommandError` to refuse. Each request `db` makes is
  * its own transaction, so a command is atomic only when it writes in one request (one insert,
- * one update, one RPC); a refusal after an earlier write leaves that write in.
+ * one update, one RPC); a refusal after an earlier write leaves that write in. Its base versions
+ * are checked atomically with each write it makes; one that writes nothing is checked only
+ * before it runs.
  */
 export type CommandHandler<User> = (
   db: SupabaseClient,
@@ -71,10 +73,11 @@ const fail = (status: number, code: ErrorCode, message: string) =>
 
 /** A lost connection, a deadlock, a serialization failure or a lost claim: says nothing about the command. */
 function transient(e: unknown): boolean {
-  for (let x = e as { code?: unknown; cause?: unknown } | undefined; x; x = x.cause as typeof x) {
+  type Failure = { code?: unknown; message?: unknown; cause?: unknown };
+  for (let x = e as Failure | undefined; x; x = x.cause as Failure | undefined) {
     if (typeof x.code === "string" && /^(08|40|53|57|PT503)/.test(x.code)) return true;
-    // fetch's own failure: the request never got an answer.
-    if (x instanceof TypeError && /fetch/i.test(x.message)) return true;
+    // fetch's own failure, thrown, or as postgrest-js reports it (no code): no answer came back.
+    if ((x instanceof TypeError || x.code === "") && /fetch/i.test(String(x.message))) return true;
   }
   return false;
 }
@@ -151,9 +154,8 @@ export function createTideline<User>(options: TidelineOptions<User>) {
     const refs = c.base_versions ?? [];
     const before = await conflicts(scope, refs);
     if (before) return conflicted(c, before);
-    // The trigger checks the claim and the base versions again, atomically, with each write.
-    const header = JSON.stringify({ id: c.id, token, scope, base_versions: refs });
-    const db = options.client(user, { "x-tideline-command": header });
+    // The trigger checks the claim, and the base versions stored with it, atomically with each write.
+    const db = options.client(user, { "x-tideline-command": JSON.stringify({ id: c.id, token }) });
     try {
       const result = await handler(db, c.args, { user, scope });
       // Fails here, not at the receipt's write, so it is internal_error.
@@ -178,8 +180,11 @@ export function createTideline<User>(options: TidelineOptions<User>) {
   }
 
   type Claim = { token?: string; receipt?: Receipt; running?: true };
-  const claimAll = (ids: string[], scope: Scope) =>
-    rpc<Claim[]>("tideline_claim_all", { p_commands: ids, p_scope: scope });
+  const claimAll = (commands: Command[], scope: Scope) =>
+    rpc<Claim[]>("tideline_claim_all", {
+      p_commands: commands.map((c) => ({ id: c.id, base_versions: c.base_versions ?? [] })),
+      p_scope: scope,
+    });
 
   /**
    * A push's receipts, in order: each command's first one if its id was seen, else what running it
@@ -188,8 +193,10 @@ export function createTideline<User>(options: TidelineOptions<User>) {
    */
   async function run(user: User, scope: Scope, commands: Command[]): Promise<Receipt[]> {
     // An id sent twice in one push runs once; the second gets the first's receipt.
-    const ids = [...new Set(commands.map((c) => c.id))];
-    const claims = new Map((await claimAll(ids, scope)).map((claim, i) => [ids[i]!, claim]));
+    const unique = [...new Map(commands.map((c) => [c.id, c])).values()];
+    const claims = new Map(
+      (await claimAll(unique, scope)).map((claim, i) => [unique[i]!.id, claim]),
+    );
     const answered = new Map<string, Receipt>();
     const ran: { command: string; token: string; receipt: Awaited<ReturnType<typeof execute>> }[] =
       [];
@@ -201,7 +208,7 @@ export function createTideline<User>(options: TidelineOptions<User>) {
         for (const deadline = Date.now() + replayWaitMs; claim.running;) {
           if (Date.now() > deadline) throw new Error(`command ${c.id} is still running; retry`);
           await new Promise((r) => setTimeout(r, 100));
-          [claim] = (await claimAll([c.id], scope)) as [Claim];
+          [claim] = (await claimAll([c], scope)) as [Claim];
           claims.set(c.id, claim);
         }
         if (claim.receipt) answered.set(c.id, claim.receipt);
@@ -213,10 +220,13 @@ export function createTideline<User>(options: TidelineOptions<User>) {
           });
       }
     } catch (e) {
-      // Each held claim: settled if a write committed, else given up so the resent push runs it.
-      const held = ids.flatMap((id) =>
-        claims.get(id)?.token ? [{ command: id, token: claims.get(id)!.token }] : [],
-      );
+      // The commands that ran keep their receipts; the rest of the held claims are settled if a
+      // write committed, else given up so the resent push runs them.
+      await rpc("tideline_finish_all", { p_settle: ran });
+      const held = unique.flatMap(({ id }) => {
+        const token = claims.get(id)?.token;
+        return token && !ran.some((r) => r.command === id) ? [{ command: id, token }] : [];
+      });
       await rpc("tideline_release_all", { p_claims: held });
       throw e;
     }

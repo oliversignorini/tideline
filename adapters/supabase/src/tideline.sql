@@ -38,6 +38,8 @@ create table public.tideline_receipts (
   scope text not null,
   receipt json,
   token uuid,
+  -- The running command's base versions, `[{kind, id, version}]`: its writes are checked against them.
+  bases json not null default '[]',
   claimed_at timestamptz not null default now()
 );
 
@@ -52,8 +54,8 @@ revoke all on public.tideline_counters, public.tideline_changes, public.tideline
  * Numbers one change to a row: the scope's next `seq` and the row's next version, unless the
  * transaction already logged that row (one version per write; a row it created and now deletes
  * never existed, so it leaves no entry). A write made for a command carries the adapter's
- * `x-tideline-command` header: it must hold the command's claim, and every row the command was
- * based on must still be at its version (or moved only by this command), checked under the
+ * `x-tideline-command` header (`{id, token}`): it must hold the command's claim, and every row the
+ * command was based on (stored with the claim) must still be at its version (or moved only by this command), checked under the
  * scope's counter lock so nothing lands between the check and the commit.
  */
 create function public.tideline_record_change(p_scope text, p_kind text, p_id uuid, p_deleted boolean)
@@ -65,27 +67,28 @@ as $$
 declare
   cmd json := (nullif(current_setting('request.headers', true), '')::json ->> 'x-tideline-command')::json;
   cmd_id uuid := (cmd ->> 'id')::uuid;
+  claim record;
   mine record;
   v_seq bigint;
   v_version integer;
 begin
   if cmd is not null then
     -- FOR SHARE: a takeover of this claim waits until this write commits or rolls back.
-    perform 1 from public.tideline_receipts r
+    select r.scope, r.bases into claim from public.tideline_receipts r
       where r.command_id = cmd_id and r.token = (cmd ->> 'token')::uuid and r.receipt is null
       for share;
     if not found then
       raise exception 'tideline: command % is not running under this claim', cmd_id
         using errcode = 'PT503';
     end if;
-    insert into public.tideline_counters as c (scope) values (cmd ->> 'scope')
+    insert into public.tideline_counters as c (scope) values (claim.scope)
       on conflict (scope) do update set last_seq = c.last_seq;
     if exists (
       select 1
-      from json_array_elements(coalesce(cmd -> 'base_versions', '[]')) b
+      from json_array_elements(claim.bases) b
       left join lateral (
         select e.version, e.command_id from public.tideline_changes e
-        where e.scope = cmd ->> 'scope' and e.kind = b ->> 'kind' and e.object_id = (b ->> 'id')::uuid
+        where e.scope = claim.scope and e.kind = b ->> 'kind' and e.object_id = (b ->> 'id')::uuid
         order by e.seq desc limit 1
       ) last on true
       where last.version is distinct from (b ->> 'version')::integer
@@ -185,7 +188,7 @@ $$;
  * holds it. A claim older than `p_stale_after` lost its runner: if any of its writes committed it
  * ran, and settles as accepted; else the caller takes it over.
  */
-create function public.tideline_claim(p_command uuid, p_scope text, p_stale_after interval default '10 minutes')
+create function public.tideline_claim(p_command uuid, p_scope text, p_bases json, p_stale_after interval)
 returns json
 language plpgsql
 security definer
@@ -195,7 +198,8 @@ declare
   r public.tideline_receipts;
   v_token uuid := gen_random_uuid();
 begin
-  insert into public.tideline_receipts (command_id, scope, token) values (p_command, p_scope, v_token)
+  insert into public.tideline_receipts (command_id, scope, token, bases)
+    values (p_command, p_scope, v_token, coalesce(p_bases, '[]'))
     on conflict do nothing;
   if found then
     return json_build_object('token', v_token);
@@ -216,7 +220,8 @@ begin
     return json_build_object('receipt', public.tideline_finish(p_command, r.token,
       json_build_object('status', 'accepted')));
   end if;
-  update public.tideline_receipts set token = v_token, claimed_at = now() where command_id = p_command;
+  update public.tideline_receipts set token = v_token, bases = coalesce(p_bases, '[]'), claimed_at = now()
+    where command_id = p_command;
   return json_build_object('token', v_token);
 end
 $$;
@@ -238,15 +243,16 @@ begin
 end
 $$;
 
-/** A push's claims, finishes and releases in one request each: `tideline_claim` per id, in order. */
-create function public.tideline_claim_all(p_commands uuid[], p_scope text, p_stale_after interval default '10 minutes')
+/** A push's claims, finishes and releases in one request each. `[{id, base_versions}]` → `tideline_claim` per command, in order. */
+create function public.tideline_claim_all(p_commands json, p_scope text, p_stale_after interval default '10 minutes')
 returns json
 language sql
 security definer
 set search_path = ''
 as $$
-  select coalesce(json_agg(public.tideline_claim(u.c, p_scope, p_stale_after) order by u.n), '[]')
-  from unnest(p_commands) with ordinality u(c, n)
+  select coalesce(json_agg(public.tideline_claim(
+      (u.c ->> 'id')::uuid, p_scope, u.c -> 'base_versions', p_stale_after) order by u.n), '[]')
+  from json_array_elements(p_commands) with ordinality u(c, n)
 $$;
 
 /** `[{command, token, receipt}]` → each `tideline_finish`'s answer, in order. */
@@ -306,7 +312,7 @@ $$;
 
 /**
  * One page of the log after `since`, in one snapshot: the scope's epoch, whether the client starts
- * over, the page's last `seq`, and each row it names once, at its latest version, in first-change
+ * over, the page's last `seq`, and each row it names once, at its last version in the page, in first-change
  * order (`entries`: `[{kind, id, version, deleted}]`). The adapter fetches the live rows' data.
  */
 create function public.tideline_pull(p_scope text, p_since bigint, p_epoch text, p_limit integer)
@@ -342,7 +348,7 @@ begin
     ) f
     cross join lateral (
       select e.version, e.deleted from public.tideline_changes e
-      where e.scope = p_scope and e.kind = f.kind and e.object_id = f.object_id
+      where e.scope = p_scope and e.kind = f.kind and e.object_id = f.object_id and e.seq <= v_seq
       order by e.seq desc limit 1
     ) last;
   return json_build_object('seq', v_seq, 'epoch', v_epoch, 'has_more', v_more, 'reset', v_reset,
@@ -380,9 +386,9 @@ revoke execute on function
   public.tideline_record_change(text, text, uuid, boolean),
   public.tideline_track(),
   public.tideline_finish(uuid, uuid, json),
-  public.tideline_claim(uuid, text, interval),
+  public.tideline_claim(uuid, text, json, interval),
   public.tideline_release(uuid, uuid),
-  public.tideline_claim_all(uuid[], text, interval),
+  public.tideline_claim_all(json, text, interval),
   public.tideline_finish_all(json),
   public.tideline_release_all(json),
   public.tideline_receipt(uuid, text),
@@ -392,7 +398,7 @@ revoke execute on function
   public.tideline_bump_epoch(text)
   from public, anon, authenticated;
 grant execute on function
-  public.tideline_claim_all(uuid[], text, interval),
+  public.tideline_claim_all(json, text, interval),
   public.tideline_finish_all(json),
   public.tideline_release_all(json),
   public.tideline_receipt(uuid, text),
