@@ -116,7 +116,7 @@ function mount(client: Client, inner: Component = Notes) {
 }
 
 const text = (root: Element) => root.querySelector("p")!.textContent;
-const items = (root: Element) => [...root.querySelectorAll("li")].map((li) => li.textContent);
+const items = (root: Element) => Array.from(root.querySelectorAll("li"), (li) => li.textContent);
 
 it("shows a command's result at once and the sync status as it changes", async () => {
   const client = await open();
