@@ -104,6 +104,57 @@ export function parsePullQuery(params: URLSearchParams): PullQuery | null {
   return isPullQuery(q) ? (q as unknown as PullQuery) : null;
 }
 
+/** A stream's scopes; null when there are none or one is malformed. Adapters share it. */
+export function parseStreamQuery(params: URLSearchParams): Scope[] | null {
+  const scopes = params.getAll("scope");
+  return scopes.length && scopes.every((s) => isScope(s)) ? scopes : null;
+}
+
+/**
+ * A push's body as a `PushRequest`, or the error response to send: `413` past the limits, `400`
+ * when malformed. Adapters share it.
+ */
+export async function parsePush(req: Request): Promise<PushRequest | Response> {
+  const tooLarge = (what: string) => fail(413, "batch_too_large", `At most ${what} per push.`);
+  const text = await readBody(req);
+  if (text === null) return tooLarge(`${MAX_PUSH_BYTES} bytes`);
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return fail(400, "invalid_request", "Malformed push body.");
+  }
+  const commands = (body as { commands?: unknown })?.commands;
+  if (Array.isArray(commands) && commands.length > MAX_PUSH_COMMANDS)
+    return tooLarge(`${MAX_PUSH_COMMANDS} commands`);
+  return isPushRequest(body)
+    ? (body as PushRequest)
+    : fail(400, "invalid_request", "Malformed push body.");
+}
+
+/** How much of a too-large body is read and dropped before its connection is given up on. */
+const MAX_DRAIN_BYTES = 16 * MAX_PUSH_BYTES;
+
+/**
+ * The body as text, or null when it passes MAX_PUSH_BYTES. Past the limit the rest is read and
+ * dropped, never kept, up to MAX_DRAIN_BYTES: an unread body leaves a kept-alive connection
+ * unusable, and the next request on it fails.
+ */
+async function readBody(req: Request): Promise<string | null> {
+  const declared = Number(req.headers.get("content-length"));
+  if (declared > MAX_DRAIN_BYTES) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = req.body?.getReader();
+  for (let r = await reader?.read(); r && !r.done; r = await reader!.read()) {
+    if ((size += r.value.byteLength) > MAX_DRAIN_BYTES) return null;
+    if (size <= MAX_PUSH_BYTES) chunks.push(r.value);
+  }
+  return size > MAX_PUSH_BYTES || declared > MAX_PUSH_BYTES
+    ? null
+    : Buffer.concat(chunks).toString("utf8");
+}
+
 const key = (kind: string, id: string) => `${kind}:${id}`;
 const fail = (status: number, code: ErrorCode, message: string) =>
   Response.json({ error: { code, message } }, { status });
@@ -287,20 +338,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     }
 
     if (path === "POST /push") {
-      const text = await readBody(req);
-      if (text === null)
-        return fail(413, "batch_too_large", `At most ${MAX_PUSH_BYTES} bytes per push.`);
-      let body: unknown;
-      try {
-        body = JSON.parse(text);
-      } catch {
-        return invalid("push body");
-      }
-      const commands = (body as { commands?: unknown })?.commands;
-      if (Array.isArray(commands) && commands.length > MAX_PUSH_COMMANDS)
-        return fail(413, "batch_too_large", `At most ${MAX_PUSH_COMMANDS} commands per push.`);
-      if (!isPushRequest(body)) return invalid("push body");
-      const push = body as PushRequest;
+      const push = await parsePush(req);
+      if (push instanceof Response) return push;
       if (!options.canRead(user, push.scope)) return forbidden();
       const writable = options.canWrite(user, push.scope);
       return Response.json({
@@ -308,23 +347,10 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       });
     }
 
-    const scopeList = url.searchParams.getAll("scope");
-    if (!scopeList.length || !scopeList.every((s) => isScope(s))) return invalid("stream query");
+    const scopeList = parseStreamQuery(url.searchParams);
+    if (!scopeList) return invalid("stream query");
     if (!scopeList.every((s) => options.canRead(user, s))) return forbidden();
     return stream(scopeList);
-  }
-
-  /** The body as text, or null once it passes MAX_PUSH_BYTES: the rest is never read. */
-  async function readBody(req: Request): Promise<string | null> {
-    if (Number(req.headers.get("content-length")) > MAX_PUSH_BYTES) return null;
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    const reader = req.body?.getReader();
-    for (let r = await reader?.read(); r && !r.done; r = await reader!.read()) {
-      if ((size += r.value.byteLength) > MAX_PUSH_BYTES) return null;
-      chunks.push(r.value);
-    }
-    return Buffer.concat(chunks).toString("utf8");
   }
 
   const handle = async (req: Request) => {

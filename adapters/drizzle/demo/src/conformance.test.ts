@@ -1,4 +1,4 @@
-// The pull half of the conformance suite over HTTP against this Next demo (`next dev`, its real
+// The full conformance suite over HTTP against this Next demo (`next dev`, its real
 // route file and node-postgres), on Postgres: PGlite served on the Postgres wire protocol.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
@@ -13,9 +13,6 @@ import { afterAll, expect, it } from "vitest";
 import { runConformance } from "@tideline/protocol/conformance";
 
 import * as schema from "./schema.ts";
-
-/** Pull's checks. The rest need the adapter's push and stream (#22). */
-const PULL_HALF = ["ordering", "since", "tombstones", "epoch reset", "limit cap"];
 
 const demoDir = fileURLToPath(new URL("..", import.meta.url));
 const nextBin = fileURLToPath(new URL("../node_modules/next/dist/bin/next", import.meta.url));
@@ -38,7 +35,7 @@ afterAll(async () => {
   await pg?.stop();
 });
 
-it("passes the pull half of the conformance suite", { timeout: 240_000 }, async () => {
+it("passes the full conformance suite", { timeout: 240_000 }, async () => {
   const pglite = new PGlite();
   const db = drizzle(pglite, { schema });
   for (const s of await generateMigration(generateDrizzleJson({}), generateDrizzleJson(schema)))
@@ -64,7 +61,7 @@ it("passes the pull half of the conformance suite", { timeout: 240_000 }, async 
   }
 
   const results = await runConformance(base);
-  const pull = results.filter((r) => PULL_HALF.includes(r.name));
-  expect(pull.filter((r) => !r.ok)).toEqual([]);
-  expect(pull.map((r) => r.name)).toEqual(PULL_HALF);
+  expect(results.filter((r) => !r.ok)).toEqual([]);
+  // Every check ran: the list in packages/protocol/src/conformance.test.ts.
+  expect(results).toHaveLength(13);
 });

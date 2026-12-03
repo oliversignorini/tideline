@@ -5,7 +5,7 @@ import {
   boolean,
   index,
   integer,
-  jsonb,
+  json,
   pgTable,
   primaryKey,
   text,
@@ -41,9 +41,9 @@ export const tidelineChanges = pgTable(
   ],
 );
 
-/** A command's first receipt, keyed by its id, written with its writes. Push uses it (#22). */
+/** A command's first receipt, keyed by its id, written with its writes. `json`, not `jsonb`: a replay answers it byte for byte. */
 export const tidelineReceipts = pgTable("tideline_receipts", {
   commandId: uuid("command_id").primaryKey(),
   scope: text().notNull(),
-  receipt: jsonb().$type<Receipt>().notNull(),
+  receipt: json().$type<Receipt>().notNull(),
 });
