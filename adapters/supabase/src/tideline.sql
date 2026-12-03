@@ -234,11 +234,18 @@ security definer
 set search_path = ''
 as $$
 begin
+  -- Locked first: a write still open under this claim holds it FOR SHARE, so this waits for that
+  -- write to commit or roll back, and the check below sees it.
+  perform from public.tideline_receipts r
+    where r.command_id = p_command and r.token = p_token and r.receipt is null
+    for update;
+  if not found then
+    return (select r.receipt from public.tideline_receipts r where r.command_id = p_command);
+  end if;
   if exists (select 1 from public.tideline_changes e where e.command_id = p_command) then
     return public.tideline_finish(p_command, p_token, json_build_object('status', 'accepted'));
   end if;
-  delete from public.tideline_receipts
-    where command_id = p_command and token = p_token and receipt is null;
+  delete from public.tideline_receipts where command_id = p_command;
   return null;
 end
 $$;
