@@ -46,7 +46,7 @@ type Message =
   | { type: "outbox"; queue: readonly OutboxEntry[] }
   | { type: "ran"; ids: string[]; error?: string }
   | { type: "leader" }
-  | { type: "complete"; kinds: string[] }
+  | { type: "complete"; kinds: string[] | "all" }
   | { type: "records" }
   | { type: "error"; error?: { message: string; status?: number; code?: string } }
   // follower → leader
@@ -128,7 +128,7 @@ export async function openClient({
       return base.write(change);
     },
     setComplete(kinds) {
-      const list = [...kinds];
+      const list = kinds === "all" ? ("all" as const) : [...kinds];
       if (leading) post({ type: "complete", kinds: list });
       base.setComplete(list);
     },
@@ -142,7 +142,7 @@ export async function openClient({
       if (leading) post({ type: "records" });
     },
   };
-  base.onMissing((kind, key) => {
+  const unsubscribeMissing = base.onMissing((kind, key) => {
     if (!leading) post({ type: "want", kind, key });
   });
 
@@ -390,6 +390,7 @@ export async function openClient({
       channel.close();
       storage.close();
       unsubscribeNetwork();
+      unsubscribeMissing();
     },
   };
 }

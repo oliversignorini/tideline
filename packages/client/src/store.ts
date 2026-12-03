@@ -54,8 +54,9 @@ export interface LocalStore {
   setPending(pending: Pending): void;
   /** Whether every row of an eager or windowed kind is on hand: on disk, read, and bootstrapped. */
   complete(kind: string): boolean;
-  /** The sync loop's word on which kinds have bootstrapped. Until it speaks, every kind has. */
-  setComplete(kinds: Iterable<string>): void;
+  /** The sync loop's word on which kinds have bootstrapped; "all" for every kind (a whole
+   * scope, caught up). Until it speaks, every kind has. */
+  setComplete(kinds: Iterable<string> | "all"): void;
   /** Whether an on-demand set it holds in full has this row. */
   covers(row: Row): boolean;
   /**
@@ -171,7 +172,8 @@ export async function openLocalStore({
     const reading = ++entry.reading;
     const read = storage.getAll<Row>("rows", `${kind}/`).then((rows) => {
       if (reading !== entry.reading) return;
-      // A driver that ignores the prefix still works, just not lazily.
+      // shortcut: a driver that ignores the prefix still works, reading every row per kind;
+      // give each driver a prefix read before relying on lazy loading with it.
       entry.rows = new Map(rows.filter((r) => r.kind === kind).map((r) => [r.id, r]));
       for (const op of entry.queued.splice(0)) {
         for (const row of op.put) entry.rows.set(row.id, row);
@@ -181,8 +183,15 @@ export async function openLocalStore({
       changed([kind]);
       tell(loadListeners, kind);
     });
-    read.catch((error: unknown) => console.error(error));
     entry.loadedOnce ??= read;
+    // A failed read leaves the kind unread, so the next use tries again.
+    read.catch((error: unknown) => {
+      console.error(error);
+      if (reading !== entry.reading) return;
+      entry.state = "unloaded";
+      entry.loadedOnce = undefined;
+      entry.queued = [];
+    });
     return read;
   }
 
@@ -190,11 +199,11 @@ export async function openLocalStore({
     records.some((r) => r.kind === kind && keyString(r.key) === keyString(key)) ||
     ("id" in key && kindOf(kind).rows.has(key.id));
 
-  const collections_ = new Map<string, Collection>();
+  const views = new Map<string, Collection>();
 
   const store: LocalStore = {
     collection(kind) {
-      let collection = collections_.get(kind);
+      let collection = views.get(kind);
       if (collection) return collection;
       const entry = kindOf(kind);
       const all = () => {
@@ -223,7 +232,7 @@ export async function openLocalStore({
             // A set no record holds is fetched; a row by id waits for the disk first.
             const missing = () => key && !covered(kind, key) && tell(missingListeners, kind, key);
             if (onDisk || !(key && "id" in key)) missing();
-            else void load(kind).then(missing);
+            else load(kind).then(missing, () => {});
           }
           const read = { loaded, rows: key ? rows.filter((r) => matches(key, r)) : rows };
           entry.reads.set(k, read);
@@ -235,7 +244,7 @@ export async function openLocalStore({
           return () => entry.listeners.delete(listener);
         },
       };
-      collections_.set(kind, collection);
+      views.set(kind, collection);
       return collection;
     },
 
@@ -293,10 +302,11 @@ export async function openLocalStore({
 
     setComplete(next) {
       const before = bootstrapped;
-      bootstrapped = new Set(next);
+      bootstrapped = next === "all" ? undefined : new Set(next);
+      const has = (set: Set<string> | undefined, kind: string) => set?.has(kind) ?? true;
       const flipped = new Set<string>();
       for (const kind of kinds.keys())
-        if ((before?.has(kind) ?? true) !== bootstrapped.has(kind)) flipped.add(kind);
+        if (has(before, kind) !== has(bootstrapped, kind)) flipped.add(kind);
       changed(flipped);
     },
 
@@ -309,12 +319,14 @@ export async function openLocalStore({
         ...records.filter((r) => r.kind !== kind || !fresh.has(keyString(r.key))),
         ...keys.map((key) => ({ kind, key, at })),
       ];
-      const max =
-        loadOf(kind).mode === "on_demand" ? (loadOf(kind) as { max?: number }).max : undefined;
+      const how = loadOf(kind);
+      const max = how.mode === "on_demand" ? how.max : undefined;
       let dropped: RowRef[] = [];
       if (max !== undefined) {
         await load(kind);
         const entry = kindOf(kind);
+        // shortcut: each dropped set scans the kind's rows; fine for a few thousand rows, index
+        // rows by set if `max` grows past that.
         const mine = records.filter((r) => r.kind === kind).sort((a, b) => a.at - b.at);
         // Oldest first, never the sets just fetched.
         while (entry.rows.size - dropped.length > max && mine.length > keys.length) {

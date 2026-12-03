@@ -10,7 +10,13 @@ import type {
   RowRef,
   StreamEvent,
 } from "./index.ts";
-import { MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_COMMANDS, schema } from "./index.ts";
+import {
+  MAX_FETCH_KEYS,
+  MAX_PULL_LIMIT,
+  MAX_PUSH_BYTES,
+  MAX_PUSH_COMMANDS,
+  schema,
+} from "./index.ts";
 
 export interface ConformanceOptions {
   /** Defaults to the global fetch; tests pass a server's handler. */
@@ -570,6 +576,18 @@ export async function runConformance(
         const page = await a2.pull(scopeA, { since: got.seq, epoch, kinds: "note" });
         const row = page.rows.find((r) => r.id === noteId(one));
         expect(row?.data.title === "renamed", "a pull naming the kind keeps fetched rows current");
+        const tooMany = Array.from({ length: MAX_FETCH_KEYS + 1 }, () => ({
+          kind: "note",
+          id: uuid(),
+        }));
+        await expectError(
+          await a.call("/fetch", {
+            method: "POST",
+            body: JSON.stringify({ scope: scopeA, keys: tooMany }),
+          }),
+          400,
+          "invalid_request",
+        );
         await expectError(
           await b.call("/fetch", {
             method: "POST",

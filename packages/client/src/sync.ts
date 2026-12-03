@@ -212,11 +212,12 @@ export async function openSync({
         ? streams
         : [{ tokens: null, seq: 0, done: false }];
     // shortcut: a kind no longer asked for keeps its rows until the schema hash changes (D14).
-    const wanted = new Set([...groups.flat(), ...onDemand]);
+    const asked = new Set([...groups.flat(), ...onDemand]);
+    // The first stream stays even when nothing is left in it: it holds the scope's place.
     const kept = streams
       .filter((s) => s.tokens !== null)
-      .map((s) => ({ ...s, tokens: s.tokens!.filter((t) => wanted.has(t)) }))
-      .filter((s) => s.tokens.length || s === streams[0]);
+      .map((s) => ({ ...s, tokens: s.tokens!.filter((t) => asked.has(t)) }))
+      .filter((s, i) => s.tokens.length || i === 0);
     const have = new Set(kept.flatMap((s) => s.tokens));
     for (const group of groups) {
       const missing = group.filter((t) => !have.has(t));
@@ -243,6 +244,9 @@ export async function openSync({
   /** Tells the store which kinds have bootstrapped in every scope. */
   function updateComplete() {
     if (!collections) return;
+    // A whole scope holds kinds the definitions leave out too: all of them, once caught up.
+    if (whole && [...scopes].every((scope) => cursors.get(scope)!.streams[0]!.done))
+      return store.setComplete("all");
     const kinds = Object.keys(collections).filter((kind) => {
       if (onDemand.has(kind)) return false;
       return [...scopes].every((scope) =>
@@ -259,6 +263,8 @@ export async function openSync({
 
   // On-demand keys a read asked for, by kind and key; fetched after the round's pulls.
   const wanted = new Map<string, { kind: string; key: Key }>();
+  // Keys the server answered 400: never asked again while this loop runs.
+  const refused = new Set<string>();
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let res: Response;
     try {
@@ -467,7 +473,10 @@ export async function openSync({
         // so they can't hold up the others; their reads stay not loaded.
         if (code === "invalid_request") {
           console.error(error);
-          for (const [k] of asked) wanted.delete(k);
+          for (const [k] of asked) {
+            wanted.delete(k);
+            refused.add(k);
+          }
           return;
         }
         if (code !== "scope_forbidden") throw error;
@@ -671,7 +680,7 @@ export async function openSync({
     })().catch(() => {});
   const unsubscribeMissing = store.onMissing((kind, key) => {
     const k = `${kind} ${JSON.stringify(key)}`;
-    if (wanted.has(k) || !onDemand.has(kind)) return;
+    if (wanted.has(k) || refused.has(k) || !onDemand.has(kind)) return;
     wanted.set(k, { kind, key });
     kick();
   });

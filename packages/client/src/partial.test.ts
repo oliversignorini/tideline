@@ -258,6 +258,18 @@ describe("an on-demand kind", () => {
     expect(again.requests.some((r) => r.startsWith("POST /fetch"))).toBe(false);
   });
 
+  it("keeps its place in the log across a reload when every kind is on demand", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: N1, title: "rope" });
+    const collections = { note: collection({ mode: "on_demand" }) };
+    const first = await open({ server, collections });
+    await first.sync.sync();
+    first.sync.close();
+    const again = await open({ server, name: first.name, collections });
+    await again.sync.sync();
+    expect(again.requests[0]).toMatch(/since=1&epoch=e1/);
+  });
+
   it("keeps the device copy bounded, dropping the sets fetched longest ago", async () => {
     const server = createDemoServer();
     for (const id of [N1, N2, N3]) await elsewhere(server, "notes.create", { id, title: id });
