@@ -106,7 +106,7 @@ A caller who may no longer read the scope at all gets `403 scope_forbidden` (bel
 - `args`: whatever that command takes. The server validates them per command.
 - `base_versions`: the rows the command was based on. Absent or empty: last write wins.
 
-The server runs the commands in order, each in its own transaction, and answers each with a receipt, in the same order:
+The server runs the commands in order, each in its own transaction (or, where the host writes through a per-request API, under the rules in "Commands over several requests" below), and answers each with a receipt, in the same order:
 
 ```json PushResponse
 {
@@ -132,7 +132,7 @@ The server runs the commands in order, each in its own transaction, and answers 
 
 - `accepted`: committed. `seq` is the scope's change log position once it committed; a pull that reaches it carries its effects. `result` is what it made, if anything.
 - `rejected`: invalid, and never retried. `code` says why: `unknown_command`, `invalid_args`, `permission_denied`, `command_id_in_use`, `internal_error`, `command_too_large` (set by the client, above), or one of the host app's own.
-- `conflicted`: a row in `base_versions` is at another version. Nothing was written. `code` is `version_conflict` or a host app's own; `result.current` may list the rows' current versions. A person decides what happens next.
+- `conflicted`: a row in `base_versions` is at another version. Nothing was written (but see "Commands over several requests" below). `code` is `version_conflict` or a host app's own; `result.current` may list the rows' current versions. A person decides what happens next.
 
 Every non-accepted receipt has a `code`; `message` is for people. A rejection never fails the batch: the response is `200` with one receipt per command.
 
@@ -141,6 +141,18 @@ Every non-accepted receipt has a `code`; `message` is for people. A rejection ne
 **Replays.** A command id the server has seen before gets its first receipt back, unchanged, and nothing runs again. Two concurrent replays serialise on the receipt's key, so one applies. An id already used in another scope is `rejected` with `command_id_in_use`, and reveals nothing about the other scope.
 
 **Receipts and restores.** A receipt is stored in the same transaction as its command's writes, so a command that committed always replays. Receipts are part of the scope's data: a restore takes them back to the restored point with the rows. A command whose receipt predates that point still replays it. One that ran after it is forgotten, as its effects are: pushed again, it runs again against the restored data, and its receipt carries a `seq` in the new epoch. So a client's `sent` commands, pushed again after a `reset`, each apply once to the restored data.
+
+**Commands over several requests.** Some hosts write only through an API where each request is its own transaction (Supabase: PostgREST). A command there may make several requests, and its receipt is stored in a transaction of its own. An adapter that runs commands this way guarantees:
+
+- **Once.** The command id is claimed before the command writes, every write carries the claim, and a write without a held claim is refused. A command with a committed write is never run again: its claim is settled `accepted` if it can't be settled with its receipt (the request failed, its runner died), never given up. A resend replays.
+- **Base versions with every write.** Each write checks `base_versions` atomically, under the scope's counter lock; a row moved only by this command itself is not moved. A command that writes nothing is checked once, before it runs.
+- **Atomic within one request.** What a command writes in one request commits or rolls back whole. A host that needs a command all-or-nothing writes it in one request (one RPC).
+
+It does not guarantee that a command is atomic across its requests:
+
+- A command refused (`rejected`), or failing, after one of its requests committed keeps that write. Its receipt is the refusal (or `internal_error`), and the write reaches clients by pull like any other change.
+- A command whose later write meets a moved base row is `conflicted`, and its earlier writes stay: "nothing was written" holds only for its first write.
+- A command whose request fails after an earlier one committed, for a reason that says nothing about the command (a lost connection, a deadlock), is settled `accepted` without its later writes, and the push fails; the resend replays that receipt.
 
 ## Stream
 

@@ -28,7 +28,7 @@ type Awaitable<T> = T | Promise<T>;
  * its own transaction, so a command is atomic only when it writes in one request (one insert,
  * one update, one RPC); a refusal after an earlier write leaves that write in. Its base versions
  * are checked atomically with each write it makes; one that writes nothing is checked only
- * before it runs.
+ * before it runs. The full rules: docs/protocol.md, "Commands over several requests".
  */
 export type CommandHandler<User> = (
   db: SupabaseClient,
