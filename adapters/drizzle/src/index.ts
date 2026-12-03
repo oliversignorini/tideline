@@ -41,7 +41,8 @@ const recorded = new WeakMap<Tx, Map<string, { seq: number; version: number }>>(
  * Numbers one change to a row: the scope's next `seq` and the row's next version. Call it in the
  * transaction that writes the row; a delete passes `deleted: true` and is the row's tombstone. A
  * row recorded again in the same transaction keeps its entry (one version per command) and takes
- * the later `deleted`. It locks the scope's counter row until that transaction commits, so `seq`
+ * the later `deleted`; a row it first logged and then deletes never existed, so it leaves no
+ * entry (protocol.md, "Change log"). It locks the scope's counter row until that transaction commits, so `seq`
  * rises in commit order. Run it at READ COMMITTED (Postgres' default): at REPEATABLE READ or
  * SERIALIZABLE, two writers to one scope fail with a serialization error and the host retries.
  */
@@ -54,6 +55,11 @@ export async function recordChange(
   recorded.set(tx, mine);
   const key = JSON.stringify([scope, kind, id]);
   const again = mine.get(key);
+  if (again && deleted && again.version === 1) {
+    await tx.delete(changes).where(and(eq(changes.scope, scope), eq(changes.seq, again.seq)));
+    mine.delete(key);
+    return again;
+  }
   if (again) {
     await tx
       .update(changes)
@@ -270,11 +276,12 @@ export function createTideline<User>(options: TidelineOptions<User>) {
       console.error(`tideline command ${c.id} (${c.name}) failed`, e);
       return { id: c.id, status: "rejected", code: "internal_error" };
     }
-    const [counter] = await tx
-      .select({ seq: counters.lastSeq })
-      .from(counters)
-      .where(eq(counters.scope, scope));
-    return { id: c.id, status: "accepted", seq: counter?.seq ?? 0, ...(result && { result }) };
+    // The log's, not the counter's: a created-and-deleted row takes a seq but leaves no entry.
+    const [{ seq }] = (await tx
+      .select({ seq: max(changes.seq) })
+      .from(changes)
+      .where(eq(changes.scope, scope))) as [{ seq: number | null }];
+    return { id: c.id, status: "accepted", seq: seq ?? 0, ...(result && { result }) };
   }
 
   /** One command's receipt: its first one if its id was seen, else what running it now does. */
@@ -298,10 +305,15 @@ export function createTideline<User>(options: TidelineOptions<User>) {
         .values({ commandId: c.id, scope, receipt: placeholder })
         .onConflictDoNothing()
         .returning({ id: receipts.commandId });
-      if (!claimed.length) return (await seen(tx))!;
-      const receipt = await execute(tx, user, scope, c);
-      await tx.update(receipts).set({ receipt }).where(eq(receipts.commandId, c.id));
-      return receipt;
+      if (claimed.length) {
+        const receipt = await execute(tx, user, scope, c);
+        await tx.update(receipts).set({ receipt }).where(eq(receipts.commandId, c.id));
+        return receipt;
+      }
+      const replay = await seen(tx);
+      // skiff's guard: the claim conflicted but its receipt is gone. A 500, so the client resends.
+      if (!replay) throw new Error(`receipt for command ${c.id} just vanished; retry`);
+      return replay;
     });
   }
 
