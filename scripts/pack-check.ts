@@ -27,7 +27,7 @@ const ENTRIES = [
 ];
 // Allowed in a tarball besides dist: npm always adds these.
 const ALWAYS = /^(package\.json|README(\.md)?|LICENSE(\.md)?)$/i;
-const TEST = /\.(test|spec)\.[cm]?[jt]sx?$|\.test\.d\.ts$/;
+const TEST = /\.(test|spec)\.[cm]?[jt]sx?$|\.test\.d\.ts$|(^|\/)[\w-]+-fixture\//;
 
 const scratch = mkdtempSync(join(tmpdir(), "tideline-pack-check-"));
 const failures: string[] = [];
