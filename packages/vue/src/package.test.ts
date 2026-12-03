@@ -1,8 +1,8 @@
 // The tarball an app installs from the registry (#77's conventions): built dist, no sources or tests.
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test } from "vitest";
 
@@ -10,10 +10,9 @@ const pkgDir = join(import.meta.dirname, "..");
 
 test("packs the built dist with a publishable manifest", { timeout: 60_000 }, async () => {
   const dest = mkdtempSync(join(tmpdir(), "tideline-vue-pack-"));
-  const out = execFileSync("pnpm", ["pack", "--json", "--pack-destination", dest], {
+  const out = execSync(`pnpm pack --json --pack-destination "${dest}"`, {
     cwd: pkgDir,
     encoding: "utf8",
-    shell: true,
   });
   const packed = JSON.parse(out.slice(out.indexOf("{"))) as {
     filename: string;
@@ -25,7 +24,8 @@ test("packs the built dist with a publishable manifest", { timeout: 60_000 }, as
     "package.json",
   ]);
 
-  execFileSync("tar", ["-xzf", packed.filename, "-C", dest, "package/package.json"]);
+  // relative paths: GNU tar reads "C:" in a Windows path as a remote host
+  execFileSync("tar", ["-xzf", basename(packed.filename), "package/package.json"], { cwd: dest });
   const manifest = JSON.parse(readFileSync(join(dest, "package", "package.json"), "utf8"));
   expect(manifest.private).toBeUndefined();
   expect(manifest.exports).toEqual({
