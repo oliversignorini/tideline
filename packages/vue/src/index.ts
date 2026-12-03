@@ -20,6 +20,9 @@ export interface TypedRow<Kind extends string, Data> extends RowRef {
   data: Data;
 }
 
+// shortcut: the local store exists only in the browser, and unlike the React bindings these
+// read it during setup, so they have no server render; a Nuxt page would need a server snapshot.
+
 /** A ref holding `read()`, updated whenever `subscribe` calls back, until the scope ends. */
 function track<T>(read: () => T, subscribe: (listener: () => void) => () => void) {
   const value = shallowRef(read());
@@ -43,7 +46,11 @@ export function createTideline<
     return client;
   }
 
-  /** Holds `client`, which must be opened with every collection these composables are typed by. */
+  /**
+   * Holds `client`, which must be opened with every collection these composables are typed by.
+   * shortcut: read once when each component sets up, so a new `client` needs a remount (give the
+   * Provider a `:key`); re-subscribing on a swap waits until an app swaps clients.
+   */
   const Provider = defineComponent({
     name: "TidelineProvider",
     props: { client: { type: Object as PropType<Client>, required: true } },
