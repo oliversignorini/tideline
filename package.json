@@ -12,7 +12,8 @@
     "check": "pnpm lint && pnpm typecheck",
     "test": "pnpm -r test",
     "conformance": "node packages/protocol/src/bin/conformance.ts",
-    "reference-server": "node packages/protocol/src/bin/reference-server.ts"
+    "reference-server": "node packages/protocol/src/bin/reference-server.ts",
+    "vendor": "node packages/protocol/src/bin/vendor.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

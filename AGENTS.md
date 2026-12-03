@@ -8,6 +8,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - Lint + typecheck: `pnpm check` (ESLint, Prettier, ruff, `tsc` in every package)
 - Unit tests: `pnpm test` (Vitest, every package); `uv run pytest` in `adapters/django`
 - Conformance: `pnpm conformance <base-url>` (an adapter's demo app); `pnpm reference-server [port]` starts one to point it at. Contract: `docs/protocol.md`, "Conformance"
+- Copy into an app: `pnpm vendor <dest> <protocol|client|react|drizzle|django>...` (`docs/install/`)
 - CI runs the `checks:` block in `orca.yaml`.
 
 ## Layout
@@ -18,6 +19,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - `adapters/django`, `adapters/drizzle`: server adapters. Each must pass the conformance suite.
 - `adapters/drizzle/demo`: the Next project the Drizzle adapter is checked against. With `DATABASE_URL` set (`.env.example`): `pnpm --filter @tideline/drizzle-demo db:push`, then `... dev`; base URL `http://localhost:3000/api/tideline`, then `pnpm conformance <base-url>`. `src/conformance.test.ts` runs the full suite against it on PGlite. The stream is poked in-process by push and re-reads every scope each 15 s heartbeat, so writes from another process or outside push reach it within one.
 - `adapters/django/demo`: the Django notes demo project. In `adapters/django`: `uv run python manage.py migrate`, then `uv run uvicorn demo.asgi:application --port 4180` (the stream needs ASGI; `TIDELINE_REDIS_URL` switches it to Redis) and `pnpm conformance http://127.0.0.1:4180/tideline`. `tests/test_conformance.py` runs the same suite under uvicorn, in-process and on Redis (`TIDELINE_TEST_REDIS_URL`, skipped when none answers). Behind keel's Next proxy: `docs/recipes/keel-next-proxy.md`.
+- `docs/install/`: add tideline to a keel app or a skiff app, one screen first. Each guide is replayed by script on a fresh clone of its template; change it when the code it shows changes.
 - `demo/`: one small app run against every adapter. `src/demo.test.ts` (in `pnpm test`, so CI) runs its browser test, two windows and offline edits, against the reference server, the Django demo and the Next demo (`src/backends.ts`). `pnpm reference-server`, then `TIDELINE_URL=<base-url> pnpm --filter @tideline/demo dev` (default `http://127.0.0.1:4100`); `?device=2` makes a second window of one browser its own device; `?user=bob&scope=b` switches the demo user; `?url=`, `?schema=` and `?auth=` point it at any adapter (`demo/src/config.ts`).
 
 ## Rules
