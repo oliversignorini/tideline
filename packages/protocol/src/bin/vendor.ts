@@ -9,6 +9,7 @@ const SOURCES: Record<string, [from: string, to: string]> = {
   protocol: ["packages/protocol/src", "protocol"],
   client: ["packages/client/src", "client"],
   react: ["packages/react/src", "react"],
+  vue: ["packages/vue/src", "vue"],
   drizzle: ["adapters/drizzle/src", "drizzle"],
   django: ["adapters/django/src/tideline_django", "tideline_django"],
 };
