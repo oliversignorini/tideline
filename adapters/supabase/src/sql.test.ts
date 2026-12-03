@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { PGlite, type Transaction } from "@electric-sql/pglite";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-const sql = readFileSync(new URL("../tideline.sql", import.meta.url), "utf8");
+const sql = readFileSync(new URL("./tideline.sql", import.meta.url), "utf8");
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
 let db: PGlite;
@@ -119,9 +119,9 @@ describe("the change log", () => {
 describe("commands", () => {
   it("tags a write made under the command's claim, and refuses one made without it", async () => {
     const { token } = await claim(1);
-    await expect(write([put("a", 1, "one")], { id: id(1), token: id(9), scope: "a" })).rejects.toThrow(
-      /not running/,
-    );
+    await expect(
+      write([put("a", 1, "one")], { id: id(1), token: id(9), scope: "a" }),
+    ).rejects.toThrow(/not running/);
     await write([put("a", 1, "one")], { id: id(1), token, scope: "a" });
     expect(await log("a")).toMatchObject([{ command_id: id(1) }]);
   });
@@ -129,7 +129,12 @@ describe("commands", () => {
   it("refuses a write when a base row moved, unless this command moved it", async () => {
     await write([put("a", 1, "one")]);
     const { token } = await claim(2);
-    const cmd = { id: id(2), token, scope: "a", base_versions: [{ kind: "note", id: id(1), version: 1 }] };
+    const cmd = {
+      id: id(2),
+      token,
+      scope: "a",
+      base_versions: [{ kind: "note", id: id(1), version: 1 }],
+    };
     // Two calls of one command: the second sees its own first change, not someone else's.
     await write([put("a", 1, "uno")], cmd);
     await write([put("a", 1, "eins")], cmd);
@@ -180,9 +185,32 @@ describe("commands", () => {
     expect(second.token).toBeTruthy();
     expect(second.token).not.toBe(first.token);
     // The first runner lost it: its writes are refused.
-    await expect(write([put("a", 2, "two")], { id: id(2), token: first.token, scope: "a" })).rejects.toThrow(
-      /not running/,
+    await expect(
+      write([put("a", 2, "two")], { id: id(2), token: first.token, scope: "a" }),
+    ).rejects.toThrow(/not running/);
+  });
+
+  it("claims, settles and releases a push's commands in one call each, in order", async () => {
+    const all = <T>(fn: string, arg: unknown) =>
+      one<T>(db, `select ${fn}($1) v`, [typeof arg === "string" ? arg : JSON.stringify(arg)]);
+    const [first, second] = await one<{ token: string }[]>(
+      db,
+      "select tideline_claim_all($1::uuid[], 'a') v",
+      [[id(1), id(2)]],
     );
+    await write([put("a", 1, "one")], { id: id(1), token: first!.token, scope: "a" });
+    expect(
+      await all("tideline_finish_all", [
+        { command: id(1), token: first!.token, receipt: { status: "accepted" } },
+      ]),
+    ).toEqual([{ id: id(1), status: "accepted", seq: 1 }]);
+    expect(await all("tideline_release_all", [{ command: id(2), token: second!.token }])).toEqual([
+      null,
+    ]);
+    expect(await one(db, "select tideline_claim_all($1::uuid[], 'a') v", [[id(1), id(2)]])).toEqual(
+      [{ receipt: { id: id(1), status: "accepted", seq: 1 } }, { token: expect.any(String) }],
+    );
+    expect(await all("tideline_finish_all", [])).toEqual([]);
   });
 
   it("releases a claim that wrote nothing, and settles one that did", async () => {
@@ -191,15 +219,21 @@ describe("commands", () => {
     expect((await claim(1)).token).toBeTruthy();
     const second = await claim(2);
     await write([put("a", 2, "two")], { id: id(2), token: second.token, scope: "a" });
-    expect(await one(db, "select tideline_release($1, $2) v", [id(2), second.token])).toMatchObject({
-      status: "accepted",
-    });
+    expect(await one(db, "select tideline_release($1, $2) v", [id(2), second.token])).toMatchObject(
+      {
+        status: "accepted",
+      },
+    );
   });
 });
 
 describe("pull", () => {
   const pull = (since: number, epoch: string | null, limit = 500) =>
-    one<Record<string, unknown>>(db, "select tideline_pull('a', $1, $2, $3) v", [since, epoch, limit]);
+    one<Record<string, unknown>>(db, "select tideline_pull('a', $1, $2, $3) v", [
+      since,
+      epoch,
+      limit,
+    ]);
 
   it("pages the log and names each row once, at its latest version, in first-change order", async () => {
     await write([put("a", 1, "one")]);
