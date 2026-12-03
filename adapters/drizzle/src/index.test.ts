@@ -4,7 +4,7 @@ import { generateDrizzleJson, generateMigration } from "drizzle-kit/api";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import { pgTable, text, uuid } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/pglite";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { Command, PullResponse, PushResponse } from "@tideline/protocol";
 import { CommandError } from "@tideline/protocol/server";
@@ -15,20 +15,24 @@ import * as tidelineSchema from "./schema.ts";
 const notes = pgTable("notes", { id: uuid().primaryKey(), scope: text().notNull(), title: text() });
 const schema = { ...tidelineSchema, notes };
 
-async function freshDb() {
-  const db = drizzle(new PGlite(), { schema });
-  const ddl = await generateMigration(generateDrizzleJson({}), generateDrizzleJson(schema));
-  for (const statement of ddl) await db.execute(statement);
-  return db;
-}
-type Db = Awaited<ReturnType<typeof freshDb>>;
+const openDb = () => drizzle(new PGlite(), { schema });
+type Db = ReturnType<typeof openDb>;
 
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
+// One PGlite and one DDL per file; each test gets an empty public schema. Booting PGlite and
+// generating the DDL take ~2 s, which per test overran the hook timeout on the 2-core CI runner (#71).
 let db: Db;
-// Per-test setup must stay cheap: on the 2-core CI runner it shares the box with every other suite (#71).
+let ddl: string[];
+beforeAll(async () => {
+  db = openDb();
+  await db.$client.waitReady;
+  ddl = await generateMigration(generateDrizzleJson({}), generateDrizzleJson(schema));
+}, 60_000);
 beforeEach(async () => {
-  db = await freshDb();
+  await db.execute("drop schema public cascade");
+  await db.execute("create schema public");
+  for (const statement of ddl) await db.execute(statement);
 }, 1000);
 
 /** One host-app write: the row and its change, in one transaction. */
