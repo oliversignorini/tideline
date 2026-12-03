@@ -2,6 +2,7 @@ packages:
   - "packages/*"
   - "adapters/drizzle"
   - "adapters/drizzle/demo"
+  - "adapters/laravel"
   - "demo"
 
 # drizzle-kit pulls esbuild; its platform binary comes as an optional dependency, no install script needed.
