@@ -86,6 +86,17 @@ describe("detect", () => {
   it("takes --stack over what it sees, and still refuses a stack that isn't there", () => {
     expect(() => detect(app(SKIFF), "django")).toThrow(/manage\.py/);
   });
+
+  it("--stack skips the checks that pick a stack: next in a parent workspace, django pinned elsewhere", () => {
+    expect(detect(app({ ...SKIFF, "package.json": "{}" }), "drizzle")).toMatchObject({
+      stack: "drizzle",
+      api: ".",
+    });
+    expect(detect(app({ "manage.py": "", "setup.cfg": "django" }), "django")).toMatchObject({
+      stack: "django",
+      api: ".",
+    });
+  });
 });
 
 describe("init on a skiff-shaped app", () => {
@@ -111,6 +122,14 @@ describe("init on a skiff-shaped app", () => {
     expect(files["lib/tideline/client.tsx"]).toContain('"/api/tideline"');
     expect(result.install).toEqual(["pnpm add @tideline/drizzle @tideline/client @tideline/react"]);
     expect(result.next).toHaveLength(3);
+    expect(result.next[1]).toContain("pnpm run db:generate && pnpm run db:migrate");
+  });
+
+  it("gives the next steps in the app's own package manager", () => {
+    const { "pnpm-lock.yaml": _, ...npm } = SKIFF;
+    const result = init(app({ ...npm, "package-lock.json": "{}" }));
+    expect(result.install[0]).toMatch(/^npm install /);
+    expect(result.next[1]).toContain("npm run db:generate && npm run db:migrate");
   });
 
   it("changes nothing the second time, and says so", () => {
@@ -171,6 +190,8 @@ describe("init on a keel-shaped app", () => {
       "cd apps/api && uv add tideline-django",
       "cd apps/web && pnpm add @tideline/client @tideline/react",
     ]);
+    // uv add installs into the project's venv, so migrate runs there too.
+    expect(result.next[1]).toContain("cd apps/api && uv run python manage.py migrate");
   });
 
   it("refuses settings without INSTALLED_APPS, before writing anything", () => {
