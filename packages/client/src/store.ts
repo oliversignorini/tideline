@@ -1,4 +1,4 @@
-// The local store (D13, D14, D22): synced rows persisted through a Storage, each kind read
+// The local store (D13, D14, D23): synced rows persisted through a Storage, each kind read
 // into memory the first time something reads or subscribes to it, then read synchronously,
 // with a subscription per kind. It also records which sets it holds in full
 // (docs/protocol.md, "Loading").

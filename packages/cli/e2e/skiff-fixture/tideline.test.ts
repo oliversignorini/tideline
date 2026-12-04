@@ -124,7 +124,7 @@ describe("tideline init on skiff", () => {
 
     const reader = await open();
     await reader.client.sync();
-    // A kind is read from disk on first use (D22): wait for it before reading the row.
+    // A kind is read from disk on first use (D23): wait for it before reading the row.
     await vi.waitFor(() =>
       expect(reader.store.synced("note", id)?.data).toMatchObject({ title: "From the browser" }),
     );

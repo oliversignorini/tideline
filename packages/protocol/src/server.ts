@@ -18,7 +18,14 @@ import type {
   Scope,
   StreamEvent,
 } from "./index.ts";
-import { MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_COMMANDS, schema } from "./index.ts";
+import {
+  MAX_PULL_LIMIT,
+  MAX_PUSH_BYTES,
+  MAX_PUSH_COMMANDS,
+  PROTOCOL_HEADER,
+  PROTOCOL_VERSION,
+  schema,
+} from "./index.ts";
 
 /** Thrown by a command handler to answer `rejected` (or `conflicted`) with the host app's own code. */
 export class CommandError extends Error {
@@ -123,6 +130,19 @@ const isPullQuery = validator("PullQuery");
 const isPushRequest = validator("PushRequest");
 const isFetchRequest = validator("FetchRequest");
 const isScope = validator("Scope");
+
+/**
+ * The `426 protocol_mismatch` to send when the request's protocol version isn't this server's,
+ * or null. A request without the header is read as version 1. Adapters share it.
+ */
+export function protocolMismatch(req: Request): Response | null {
+  if ((req.headers.get(PROTOCOL_HEADER) ?? "1") === `${PROTOCOL_VERSION}`) return null;
+  const message = `This server speaks tideline protocol ${PROTOCOL_VERSION}: update the app.`;
+  return Response.json(
+    { error: { code: "protocol_mismatch", message, supported: [PROTOCOL_VERSION] } },
+    { status: 426 },
+  );
+}
 
 /** A pull's query string as a `PullQuery`, `limit` capped; null when malformed. Adapters share it. */
 export function parsePullQuery(params: URLSearchParams): PullQuery | null {
@@ -470,6 +490,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
   async function route(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const path = `${req.method} ${url.pathname}`;
+    const mismatch = protocolMismatch(req);
+    if (mismatch) return mismatch;
     if (!["GET /pull", "POST /push", "GET /stream", "POST /fetch"].includes(path))
       return new Response(null, { status: 404 });
     const user = options.authenticate(req);

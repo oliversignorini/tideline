@@ -204,10 +204,16 @@
                 "scope_forbidden",
                 "invalid_request",
                 "batch_too_large",
+                "protocol_mismatch",
                 "internal_error"
               ]
             },
-            "message": { "type": "string" }
+            "message": { "type": "string" },
+            "supported": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "integer", "minimum": 1 }
+            }
           }
         }
       }

@@ -34,5 +34,5 @@ it.skipIf(!supabase)("passes the full conformance suite", { timeout: 480_000 }, 
   });
   expect(results.filter((r) => !r.ok)).toEqual([]);
   // Every check ran: the list in packages/protocol/src/conformance.test.ts.
-  expect(results).toHaveLength(16);
+  expect(results).toHaveLength(17);
 });

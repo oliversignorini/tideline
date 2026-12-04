@@ -3,6 +3,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 
 import type {
   Command,
+  ErrorResponse,
   FetchKey,
   FetchResponse,
   PullResponse,
@@ -15,6 +16,8 @@ import {
   MAX_PULL_LIMIT,
   MAX_PUSH_BYTES,
   MAX_PUSH_COMMANDS,
+  PROTOCOL_HEADER,
+  PROTOCOL_VERSION,
   schema,
 } from "./index.ts";
 
@@ -97,10 +100,19 @@ export async function runConformance(
   const base = baseUrl.replace(/\/$/, "");
 
   const client = (auth: string | null) => {
-    const call = (path: string, init: RequestInit = {}) =>
+    /** `version`: the protocol header's value, or null to leave it out. */
+    const call = (
+      path: string,
+      init: RequestInit = {},
+      version: string | null = `${PROTOCOL_VERSION}`,
+    ) =>
       doFetch(`${base}${path}`, {
         ...init,
-        headers: { ...(auth && { authorization: auth }), "content-type": "application/json" },
+        headers: {
+          ...(auth && { authorization: auth }),
+          ...(version !== null && { [PROTOCOL_HEADER]: version }),
+          "content-type": "application/json",
+        },
       });
     const pullRaw = (scope: string, q: Record<string, string | number> = {}) =>
       call(`/pull?${new URLSearchParams({ scope, ...q } as Record<string, string>)}`);
@@ -197,8 +209,9 @@ export async function runConformance(
   async function expectError(res: Response, status: number, code: string) {
     if (res.status !== status) await res.body?.cancel();
     expect(res.status === status, `expected ${status} ${code}, got ${res.status}`);
-    const body = valid<{ error: { code: string } }>("ErrorResponse", await res.json());
+    const body = valid<ErrorResponse>("ErrorResponse", await res.json());
     expect(body.error.code === code, `expected ${code}, got ${body.error.code}`);
+    return body.error;
   }
 
   const checks: [string, () => Promise<void>][] = [
@@ -633,6 +646,53 @@ export async function runConformance(
         const res = await a.call("/push", { method: "POST", body: JSON.stringify(nameless) });
         await expectError(res, 400, "invalid_request");
         await expectError(await a.call("/stream"), 400, "invalid_request");
+      },
+    ],
+    [
+      "protocol version",
+      async () => {
+        const pullA = `/pull?${new URLSearchParams({ scope: scopeA })}`;
+        // Every other check sends the matching version. Missing is read as version 1 for now.
+        const unversioned = create("unversioned");
+        const missing = {
+          pull: await a.call(pullA, {}, null),
+          push: await a.call(
+            "/push",
+            { method: "POST", body: JSON.stringify({ scope: scopeA, commands: [unversioned] }) },
+            null,
+          ),
+          stream: await a.call(`/stream?${new URLSearchParams({ scope: scopeA })}`, {}, null),
+        };
+        for (const [route, res] of Object.entries(missing)) {
+          await res.body?.cancel();
+          expect(
+            res.status === 200,
+            `a ${route} without ${PROTOCOL_HEADER} must be read as version 1: got ${res.status}`,
+          );
+        }
+        const other = `${PROTOCOL_VERSION + 1}`;
+        const made = create("unspoken");
+        const refused = {
+          pull: await a.call(pullA, {}, other),
+          push: await a.call(
+            "/push",
+            { method: "POST", body: JSON.stringify({ scope: scopeA, commands: [made] }) },
+            other,
+          ),
+          stream: await a.call(`/stream?${new URLSearchParams({ scope: scopeA })}`, {}, other),
+        };
+        for (const [route, res] of Object.entries(refused)) {
+          const error = await expectError(res, 426, "protocol_mismatch");
+          expect(
+            error.supported?.includes(PROTOCOL_VERSION),
+            `${route}'s protocol_mismatch must list the versions the server speaks: ${JSON.stringify(error)}`,
+          );
+        }
+        const [after] = await a.push(scopeA, [rename(noteId(made), "spoken")]);
+        expect(
+          after?.status === "rejected" && after.code === "not_found",
+          `a push refused for its version must run nothing: ${JSON.stringify(after)}`,
+        );
       },
     ],
     [

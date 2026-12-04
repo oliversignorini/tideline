@@ -40,5 +40,5 @@ it("passes the full conformance suite", { timeout: 600_000 }, async () => {
   });
   expect(results.filter((r) => !r.ok)).toEqual([]);
   // Every check ran: the list in packages/protocol/src/conformance.test.ts.
-  expect(results).toHaveLength(13);
+  expect(results).toHaveLength(14);
 });

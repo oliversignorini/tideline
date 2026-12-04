@@ -10,6 +10,7 @@ import {
   type Collections,
   type Network,
 } from "@tideline/client";
+import { PROTOCOL_HEADER } from "@tideline/protocol";
 import { createDemoServer } from "@tideline/protocol/demo";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, expect, expectTypeOf, it } from "vitest";
@@ -60,7 +61,11 @@ afterEach(() => {
 
 let dbCount = 0;
 /** The multi-tab client (D13), alone in its database, on the demo server as ann. */
-async function open({ failing = false, defined = collections as Collections } = {}) {
+async function open({
+  failing = false,
+  defined = collections as Collections,
+  version = undefined as string | undefined,
+} = {}) {
   const server = createDemoServer();
   const client = await openClient({
     name: `tideline-react-${++dbCount}`,
@@ -73,7 +78,10 @@ async function open({ failing = false, defined = collections as Collections } = 
     fetch: async (input, init) => {
       if (!online) throw new TypeError("Failed to fetch");
       if (failing) return new Response(null, { status: 500 });
-      return server.handle(new Request(input, init));
+      const req = new Request(input, init);
+      // A client built against another protocol version.
+      if (version) req.headers.set(PROTOCOL_HEADER, version);
+      return server.handle(req);
     },
     network,
   });
@@ -144,6 +152,27 @@ it("shows why the last sync failed, once the syncing tab starts", async () => {
     </Provider>,
   );
   await screen.findByText("online, 0 pending, failed");
+});
+
+function UpdateBanner() {
+  const { protocolMismatch } = useSyncStatus();
+  return (
+    <p>
+      {protocolMismatch
+        ? `update the app: the server speaks ${protocolMismatch.supported}`
+        : "up to date"}
+    </p>
+  );
+}
+
+it("shows a protocol mismatch so the app can ask the user to update", async () => {
+  const client = await open({ version: "2" });
+  render(
+    <Provider client={client}>
+      <UpdateBanner />
+    </Provider>,
+  );
+  await screen.findByText("update the app: the server speaks 1");
 });
 
 it("refuses a client opened without a collection the hooks are typed by", async () => {
