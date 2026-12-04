@@ -460,6 +460,20 @@ describe("sync loop", () => {
     expect(c.sync.status().protocolMismatch).toEqual({ supported: [1] });
   });
 
+  it("retries a protocol_mismatch body that comes without a 426", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const c = await open();
+    const error = { code: "protocol_mismatch", message: "No.", supported: [1] };
+    c.failWith(Response.json({ error }, { status: 500 }));
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "protocol_mismatch", status: 500 });
+    expect(c.sync.status().protocolMismatch).toBeUndefined();
+    const seen = c.requests.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(c.sync.status().error).toBeUndefined());
+    expect(c.requests.length).toBeGreaterThan(seen);
+  });
+
   it("retries a 426 without the protocol_mismatch body, as a proxy may send it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.spyOn(Math, "random").mockReturnValue(0);

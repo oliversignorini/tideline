@@ -414,6 +414,18 @@ describe("pull", () => {
     expect((await get("scope=a")).status).toBe(200);
   });
 
+  it("answers 426 to another protocol version on a route that never signs in", async () => {
+    const headers = { "tideline-protocol": "2" };
+    const url = "http://app/api/tideline/nope";
+    for (const res of [
+      await tideline.GET(new Request(url, { headers })),
+      await tideline.POST(new Request(url, { method: "POST", headers })),
+    ]) {
+      expect(res.status).toBe(426);
+      expect((await res.json()).error.code).toBe("protocol_mismatch");
+    }
+  });
+
   it("answers 500 when tideline's own call fails", async () => {
     fault = { name: "tideline_pull", error: { code: "08006", message: "connection lost" } };
     expect(await error(await get("scope=a"))).toEqual([500, "internal_error"]);
