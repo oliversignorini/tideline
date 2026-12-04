@@ -94,7 +94,7 @@ export function changedFiles(nameStatus: string) {
 // commits from the same history, so each release fast-forwards the split's main.
 export function splitTo(cwd: string, prefix: string, remote: string, tag: string, dryRun: boolean) {
   const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-  const sha = git("subtree", "split", `--prefix=${prefix}`, "HEAD");
+  const sha = git("subtree", "split", "-q", `--prefix=${prefix}`, "HEAD");
   console.log(`${prefix} at ${tag} is ${sha}`);
   const push = [remote, `${sha}:refs/heads/main`, `${sha}:refs/tags/${tag}`];
   execFileSync("git", ["push", ...(dryRun ? ["--dry-run"] : []), ...push], {
