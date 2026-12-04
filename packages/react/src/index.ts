@@ -55,19 +55,26 @@ export function createTideline<
   /**
    * Every row of `kind`, or those `key` names, pending commands' effects included, and whether
    * they are on hand: the first render of a kind still on disk is not loaded, never empty.
-   * Re-renders when it changes.
+   * Re-renders when it changes. With `suspend`, suspends to the nearest `<Suspense>` until
+   * loaded (an on-demand kind read without a key never loads: give it a key).
    */
   function useCollection<Kind extends keyof C & string>(
     kind: Kind,
     key?: Key,
+    options?: { suspend?: boolean },
   ): TypedRead<Kind, DataOf<C, Kind>> {
-    const collection = useClient().store.collection(kind);
+    const client = useClient();
+    const collection = client.store.collection(kind);
     // The store holds whatever the server sent; the definition is the app's word for it.
-    return useSyncExternalStore(
+    const read = useSyncExternalStore(
       collection.subscribe,
       () => collection.read(key),
       () => SERVER_READ,
     ) as TypedRead<Kind, DataOf<C, Kind>>;
+    // A failed load settles the promise too: React renders again and, still not loaded, waits
+    // for the retry.
+    if (options?.suspend && !read.loaded) throw client.prefetch(kind, key);
+    return read;
   }
 
   /** Runs `name`: the result shows at once, the promise gives the command id once queued. */
