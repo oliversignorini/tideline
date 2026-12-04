@@ -85,6 +85,7 @@ describe("conformance", () => {
       "unseen row write",
       "batch too large",
       "invalid input",
+      "protocol version",
       "unknown command",
       "limit cap",
       "stream poke",

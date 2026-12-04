@@ -89,11 +89,25 @@ export const MAX_PUSH_BYTES = 1024 * 1024;
 /** A pull's largest page: a bigger `limit` is read as this. */
 export const MAX_PULL_LIMIT = 2000;
 
+/**
+ * The wire protocol's version (docs/protocol.md, "Versions"): an integer, separate from the
+ * package version, that changes only when the wire format or a rule does.
+ */
+export const PROTOCOL_VERSION = 1;
+/** The request header that carries PROTOCOL_VERSION on pull, push and stream. */
+export const PROTOCOL_HEADER = "tideline-protocol";
+
 export type ErrorCode =
-  "unauthenticated" | "scope_forbidden" | "invalid_request" | "batch_too_large" | "internal_error";
+  | "unauthenticated"
+  | "scope_forbidden"
+  | "invalid_request"
+  | "batch_too_large"
+  | "protocol_mismatch"
+  | "internal_error";
 
 export interface ErrorResponse {
-  error: { code: ErrorCode; message: string };
+  /** `supported`: on `protocol_mismatch`, the protocol versions the server speaks. */
+  error: { code: ErrorCode; message: string; supported?: number[] };
 }
 
 export type OutboxState = "queued" | "sent" | "accepted" | "rejected" | "conflicted" | "superseded";
