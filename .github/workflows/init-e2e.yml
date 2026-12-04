@@ -44,8 +44,6 @@ jobs:
     env:
       CI: "true"
       TIDELINE_E2E_REQUIRED: "1"
-      TIDELINE_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
-      TIDELINE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,4 +61,7 @@ jobs:
       - name: tideline init on scratch keel and skiff
         env:
           TIDELINE_TEMPLATE_TOKEN: ${{ secrets.TEMPLATE_READ_TOKEN }}
+          # The job context (service ports) is only readable at step level.
+          TIDELINE_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          TIDELINE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
         run: pnpm --filter @tideline/cli exec vitest run e2e
