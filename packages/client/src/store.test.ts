@@ -21,7 +21,7 @@ const note = (id: string, title: string, version = 1): Row => ({
 });
 
 describe.each(drivers)("local store on $name", (driver) => {
-  async function open(name: string, schemaHash = "h1") {
+  async function open(name: string, schemaHash: string | Record<string, string> = "h1") {
     const storage = await driver.open(name);
     const store = await openLocalStore({ storage, schemaHash });
     await loaded(store, "note", "task");
@@ -77,6 +77,35 @@ describe.each(drivers)("local store on $name", (driver) => {
     const third = await open(name, "h2");
     expect(third.store.collection("note").all()).toEqual([note("z", "new")]);
     third.storage.close();
+  });
+
+  it("clears a copy kept under the single v1 hash once, then keeps it under per-kind hashes", async () => {
+    const name = freshName();
+    const v1 = await open(name, "h1");
+    await v1.store.write({ put: [note("a", "one")] });
+    v1.storage.close();
+
+    const first = await open(name, { note: "1", task: "1" });
+    expect(first.store.collection("note").all()).toEqual([]);
+    await first.store.write({ put: [note("b", "two")] });
+    first.storage.close();
+
+    const second = await open(name, { note: "1", task: "1" });
+    expect(second.store.collection("note").all()).toEqual([note("b", "two")]);
+    second.storage.close();
+  });
+
+  it("clears only the kind whose hash changed", async () => {
+    const name = freshName();
+    const task: Row = { kind: "task", id: "t", version: 1, data: { title: "task" } };
+    const first = await open(name, { note: "1", task: "1" });
+    await first.store.write({ put: [note("a", "one"), task] });
+    first.storage.close();
+
+    const second = await open(name, { note: "2", task: "1" });
+    expect(second.store.collection("note").all()).toEqual([]);
+    expect(second.store.collection("task").all()).toEqual([task]);
+    second.storage.close();
   });
 
   it("shows a write at once and tells subscribers of that kind only", async () => {
