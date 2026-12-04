@@ -10,7 +10,7 @@
     "lint": "eslint . && prettier --check . && uv run --locked --directory adapters/django ruff check . && uv run --locked --directory adapters/django ruff format --check .",
     "typecheck": "pnpm -r typecheck",
     "check": "pnpm lint && pnpm typecheck",
-    "test": "pnpm -r test",
+    "test": "pnpm -r test && vitest run --dir scripts",
     "conformance": "node packages/protocol/src/bin/conformance.ts",
     "reference-server": "node packages/protocol/src/bin/reference-server.ts",
     "vendor": "node packages/protocol/src/bin/vendor.ts",
