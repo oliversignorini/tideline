@@ -10,7 +10,7 @@ import {
   openSqliteStorage,
   openSync,
 } from "@tideline/client";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "@/lib/auth/session";
 import { GET, POST } from "@/app/api/tideline/[...path]/route";
 import { appliers, collections, SCHEMA_HASH, TIDELINE_URL } from "@/lib/tideline/client";
@@ -124,7 +124,10 @@ describe("tideline init on skiff", () => {
 
     const reader = await open();
     await reader.client.sync();
-    expect(reader.store.synced("note", id)?.data).toMatchObject({ title: "From the browser" });
+    // A kind is read from disk on first use (D22): wait for it before reading the row.
+    await vi.waitFor(() =>
+      expect(reader.store.synced("note", id)?.data).toMatchObject({ title: "From the browser" }),
+    );
     reader.client.close();
   });
 });
