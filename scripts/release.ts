@@ -4,6 +4,9 @@
 //   node scripts/release.ts check         fails when any package's version differs (in `pnpm lint`)
 //   node scripts/release.ts needs-changeset <base>
 //                                         fails when this branch changes a package without a changeset
+//   node scripts/release.ts split-laravel <remote> <tag> [--dry-run]
+//                                         pushes adapters/laravel, alone at the root, to Packagist's
+//                                         split repo: its main, and <tag>
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -14,8 +17,9 @@ const repo = resolve(import.meta.dirname, "..");
 const read = (path: string) => readFileSync(join(repo, path), "utf8");
 const manifest = (dir: string) =>
   JSON.parse(read(`${dir}/package.json`)) as { name: string; version: string; private?: boolean };
-// The published JS packages: every non-private manifest under packages/ and adapters/. The
-// fixed group in .changeset/config.json must name the same set (`check`).
+// The versioned packages: every non-private manifest under packages/ and adapters/ (npm, and
+// @tideline/laravel, whose manifest only carries the version Packagist's tag takes). The fixed
+// group in .changeset/config.json must name the same set (`check`).
 const PACKAGES = ["packages", "adapters"].flatMap((top) =>
   readdirSync(join(repo, top))
     .map((d) => `${top}/${d}`)
@@ -86,6 +90,25 @@ export function changedFiles(nameStatus: string) {
     });
 }
 
+// Packagist reads a package from a git repo's root and tags. subtree split rebuilds the same
+// commits from the same history, so each release fast-forwards the split's main.
+export function splitTo(cwd: string, prefix: string, remote: string, tag: string, dryRun: boolean) {
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const sha = git("subtree", "split", "-q", `--prefix=${prefix}`, "HEAD");
+  console.log(`${prefix} at ${tag} is ${sha}`);
+  const refs = [`${sha}:refs/heads/main`, `${sha}:refs/tags/${tag}`];
+  // Between releases the package's version is the last one, already tagged: a dry run checks main only.
+  if (dryRun && git("ls-remote", "--tags", remote, `refs/tags/${tag}`)) {
+    console.log(`${tag} is already in the split repo: the dry run pushes main only`);
+    refs.pop();
+  }
+  // --atomic: main and the tag land together or not at all.
+  execFileSync("git", ["push", "--atomic", ...(dryRun ? ["--dry-run"] : []), remote, ...refs], {
+    cwd,
+    stdio: "inherit",
+  });
+}
+
 function sync() {
   const version = manifest(PACKAGES[0]).version;
   const python = setPythonVersion(
@@ -139,6 +162,8 @@ if (command === "changeset") {
     console.error("This branch changes a package but adds no changeset: run `pnpm changeset`.");
     process.exit(1);
   }
+} else if (command === "split-laravel") {
+  splitTo(repo, "adapters/laravel", args[0], args[1], args[2] === "--dry-run");
 } else if (command) {
   console.error(`unknown command: ${command}`);
   process.exit(1);
