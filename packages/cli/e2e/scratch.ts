@@ -16,7 +16,8 @@ export function run(cmd: string, cwd: string, env: Record<string, string> = {}):
     cwd,
     shell: true,
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    // Plain output, so the runs' summaries match as text under CI's FORCE_COLOR.
+    env: { ...process.env, FORCE_COLOR: undefined, NO_COLOR: "1", ...env },
     maxBuffer: 64 * 1024 * 1024,
   });
   const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
