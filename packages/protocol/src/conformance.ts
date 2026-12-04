@@ -674,6 +674,19 @@ export async function runConformance(
           `a row changed many times must be on one page of a bootstrap, not ${named.length}`,
         );
         expect(named[0]!.version === 6, "at its current version");
+        // From just before the note, one entry a page: every page past it holds another change.
+        let [pages, onPages] = [0, 0];
+        for (let page = { seq: anchor!.seq, has_more: true }; page.has_more;) {
+          expect(++pages <= MAX_PAGES, `still has_more after ${MAX_PAGES} pages`);
+          const next: PullResponse = await a.pull(scopeA, {
+            since: page.seq,
+            epoch: epoch!,
+            limit: 1,
+          });
+          if (next.rows.some((r) => r.id === noteId(note))) onPages++;
+          page = next;
+        }
+        expect(onPages === 1, "a row changed many times must be on one page of a catch-up");
       },
     ],
     [

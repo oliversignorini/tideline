@@ -86,19 +86,23 @@ const allows = (table: Record<string, string[]>) => (user: string, scope: string
 
 /** `overrides` lets a test break one hook. */
 export const createDemoServer = (overrides: Partial<ReferenceServerOptions> = {}) => {
-  const server = createReferenceServer({
+  const options: ReferenceServerOptions = {
     authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
     canRead: allows(READS),
     canWrite: allows(WRITES),
     canSee,
     // The one window the partial checks need: notes not done.
     windows: { note: { open: (_user, row) => row.data.done !== true } },
+    commands: notesCommands,
+    ...overrides,
+  };
+  const server = createReferenceServer({
+    ...options,
     commands: {
-      ...notesCommands,
+      ...options.commands,
       // Stands in for the host's tombstone retention job, run now (conformance: tombstone horizon).
       "notes.prune_tombstones": (tx) => server.pruneTombstones(tx.scope),
     },
-    ...overrides,
   });
   return server;
 };

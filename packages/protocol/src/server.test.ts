@@ -892,6 +892,26 @@ describe("compaction", () => {
     });
   });
 
+  it("sends a client from before a prune only what it lacks, however it pages", async () => {
+    const notes: string[] = [];
+    for (let i = 0; i < 4; i++) notes.push(await create("a", `n${i}`));
+    server.pruneTombstones("a");
+    // Every page, from `since`, by twos: the ids they named.
+    const catchUp = async (since: number) => {
+      const got: string[] = [];
+      let page = await pull("ann", { scope: "a", since, epoch: "e1", limit: 2 });
+      for (;;) {
+        expect(page.reset).toBe(false);
+        got.push(...page.rows.map((r) => r.id));
+        if (!page.has_more) return got;
+        page = await pull("ann", { scope: "a", since: page.seq, epoch: "e1", limit: 2 });
+      }
+    };
+    expect(await catchUp(4)).toEqual([]);
+    expect(await catchUp(1)).toEqual(notes.slice(1));
+    expect(await catchUp(0)).toEqual(notes);
+  });
+
   it("answers the scope's seq once nothing is left past since, though the last entry was pruned", async () => {
     const id = await create("a");
     const [receipt] = await push("ann", "a", [cmd("notes.delete", { id })]);

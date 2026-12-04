@@ -99,7 +99,7 @@ export interface LogEntry extends RowRef {
   seq: number;
   /** The seq the row was first logged at: whether a client could hold it (D19). */
   born: number;
-  /** Renumbered by the last prune: the seq it had, which a client at or past already holds. */
+  /** Renumbered by the last prune: the seq it had, which a cursor at or past it already holds. */
   prev?: number;
   for?: string;
 }
@@ -299,7 +299,14 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     const asked = q.since ?? 0;
     const reset = asked > 0 && (q.epoch !== s.epoch || asked > s.seq || asked < s.horizon);
     const since = reset ? 0 : asked;
-    const start = s.log.findIndex((e) => e.seq > since);
+    // A cursor from before the last prune already holds every renumbered entry whose old seq it
+    // had passed. Renumbering kept their order, so they are a prefix: read from its end.
+    let from = since;
+    if (since > 0 && since <= s.renumbered) {
+      from = s.renumbered;
+      for (const e of s.log) if (e.prev !== undefined && e.prev <= since) from = e.seq;
+    }
+    const start = s.log.findIndex((e) => e.seq > from);
     const after = start < 0 ? [] : s.log.slice(start);
     const page = after.slice(0, q.limit ?? 500);
     const has_more = after.length > page.length;
@@ -322,8 +329,6 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       (windowed.get(row.kind) ?? []).some((name) => options.windows![row.kind]![name]!(user, row));
     for (const e of page) {
       if (e.for !== undefined && e.for !== user) continue;
-      // Renumbered by a prune, unchanged since: a cursor from before it, at or past `prev`, has it.
-      if (e.prev !== undefined && since <= s.renumbered && since >= e.prev) continue;
       if (!wanted(e.kind)) continue;
       const k = key(e.kind, e.id);
       // The caller could hold the row only if it was logged at or before `since`.
@@ -598,7 +603,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     },
     pruneTombstones(scope) {
       const s = state(scope);
-      const removal = (e: LogEntry) => e.for !== undefined || !s.rows.get(key(e.kind, e.id))!.data;
+      const removal = (e: LogEntry) => e.for !== undefined || !s.rows.get(key(e.kind, e.id))?.data;
       for (const e of s.log) if (removal(e)) s.horizon = Math.max(s.horizon, e.seq);
       // Every kept entry moves past every cursor handed out so far: a bootstrap's cursor then never
       // sits below the horizon, where it would look like an old client's and reset forever.
