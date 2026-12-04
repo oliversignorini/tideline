@@ -46,6 +46,8 @@ A kind defined `collection({ mode: "on_demand" })` downloads only the sets you r
 The pattern: while not loaded render nothing, then fade the content in; show a spinner only if loading takes long (Linear waits four seconds). Pass `{ suspend: true }` to let the nearest `<Suspense>` hold the fallback:
 
 ```tsx
+import { Suspense, useEffect, useState } from "react";
+
 function Comments({ noteId }: { noteId: string }) {
   const { rows } = useCollection("comment", { field: "note", value: noteId }, { suspend: true });
   if (!rows.length) return <p>No comments</p>; // only ever shown once loaded

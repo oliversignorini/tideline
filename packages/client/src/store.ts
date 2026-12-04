@@ -77,7 +77,7 @@ export interface LocalStore {
 }
 
 const rowKey = (kind: string, id: string) => `${kind}/${id}`;
-const keyString = (key: Key) =>
+export const keyString = (key: Key) =>
   "id" in key ? `id:${key.id}` : `field:${key.field}=${JSON.stringify(key.value)}`;
 const matches = (key: Key, row: Row) =>
   "id" in key ? row.id === key.id : row.data[key.field] === key.value;
