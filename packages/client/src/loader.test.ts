@@ -141,9 +141,9 @@ it("rejects a prefetch the server refuses, and one an on-demand kind can never a
   await expect(client.prefetch("note", { id: "not-a-uuid" })).rejects.toThrow();
   await expect(client.prefetch("note")).rejects.toThrow(/key/);
   // The same rejected promise each time, so a suspended render can tell it has settled.
-  expect(client.prefetch("note", { id: "not-a-uuid" })).toBe(
-    client.prefetch("note", { id: "not-a-uuid" }),
-  );
+  const again = client.prefetch("note", { id: "not-a-uuid" });
+  expect(client.prefetch("note", { id: "not-a-uuid" })).toBe(again);
+  await expect(again).rejects.toThrow();
   expect(client.prefetch("note")).toBe(client.prefetch("note"));
 });
 
