@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 /** A client whose fetch requests are logged with their keys; `fail` answers them 500. */
-async function open({ fail = (): boolean => false, lead = true } = {}) {
+async function open({ fail = (): boolean => false, lead = true, batchMs = 50 } = {}) {
   const server = createDemoServer();
   for (let n = 1; n <= 25; n++)
     await server.handle(
@@ -50,6 +50,7 @@ async function open({ fail = (): boolean => false, lead = true } = {}) {
     collections,
     appliers: {},
     storage: await sqlite.open(name),
+    batchMs,
     fetch: async (input, init) => {
       const req = new Request(input, init);
       if (new URL(req.url).pathname === "/fetch") {
@@ -74,7 +75,8 @@ it("sends 50 asks made in one tick as one request, duplicates collapsed", async 
 });
 
 it("collects asks made within the batch window, across ticks, into one request", async () => {
-  const { client, fetches, notes } = await open();
+  // A wide window, so a slow machine can't split the two asks.
+  const { client, fetches, notes } = await open({ batchMs: 300 });
   notes.read({ id: id(1) });
   await new Promise((r) => setTimeout(r, 20));
   notes.read({ id: id(2) });
@@ -124,4 +126,11 @@ it("fetches an ask made before the tab started syncing, once it does", async () 
   expect(client.leading()).toBe(false);
   await client.prefetch("note", { id: id(1) });
   expect(fetches).toHaveLength(1);
+});
+
+it("rejects a prefetch the server refuses, and one an on-demand kind can never answer", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { client } = await open();
+  await expect(client.prefetch("note", { id: "not-a-uuid" })).rejects.toThrow();
+  await expect(client.prefetch("note")).rejects.toThrow(/key/);
 });
