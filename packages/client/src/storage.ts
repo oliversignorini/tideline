@@ -11,7 +11,8 @@ export type StorageOp =
 
 export interface Storage {
   get<T>(store: StoreName, key: string): Promise<T | undefined>;
-  getAll<T>(store: StoreName): Promise<T[]>;
+  /** Every value, or with `prefix` those whose key starts with it (a kind's rows: `note/`). */
+  getAll<T>(store: StoreName, prefix?: string): Promise<T[]>;
   /** Applies every op or none. */
   write(ops: StorageOp[]): Promise<void>;
   close(): void;
@@ -48,7 +49,14 @@ export async function openIndexedDbStorage(name: string): Promise<Storage> {
 
   return {
     get: (store, key) => read(store, (s) => s.get(key)),
-    getAll: (store) => read(store, (s) => s.getAll()),
+    getAll: (store, prefix) =>
+      read(store, (s) =>
+        s.getAll(
+          prefix === undefined
+            ? undefined
+            : IDBKeyRange.bound(prefix, prefix + String.fromCharCode(0xffff)),
+        ),
+      ),
     async write(ops) {
       if (ops.length === 0) return; // a transaction over no stores throws
       refuseUndefined(ops);

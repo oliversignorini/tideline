@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, expect, it } from "vitest";
 
-import { VISIBILITY_CHECKS, runConformance } from "@tideline/protocol/conformance";
+import { PARTIAL_CHECKS, VISIBILITY_CHECKS, runConformance } from "@tideline/protocol/conformance";
 
 const context = fileURLToPath(new URL(".", import.meta.url));
 const image = "tideline-laravel-demo";
@@ -34,8 +34,10 @@ async function serve() {
 }
 
 it("passes the full conformance suite", { timeout: 600_000 }, async () => {
-  // Per-row visibility (#48) is not in this adapter yet: #91 drops this skip.
-  const results = await runConformance(await serve(), { skip: VISIBILITY_CHECKS });
+  // Per-row visibility (#48) and partial sync (#50) are not in this adapter yet: #91 and #102 drop these skips.
+  const results = await runConformance(await serve(), {
+    skip: [...VISIBILITY_CHECKS, ...PARTIAL_CHECKS],
+  });
   expect(results.filter((r) => !r.ok)).toEqual([]);
   // Every check ran: the list in packages/protocol/src/conformance.test.ts.
   expect(results).toHaveLength(14);

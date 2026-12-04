@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 
 import type { Receipt, Row } from "@tideline/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   type Applier,
@@ -11,9 +11,16 @@ import {
   openCommands,
   openIndexedDbStorage,
   openLocalStore,
+  type LocalStore,
   openOutbox,
   type OutboxEntry,
 } from "./index";
+
+/** Waits until each kind is read from disk: the store reads a kind on first use. */
+const loaded = (store: LocalStore, ...kinds: string[]) =>
+  Promise.all(
+    kinds.map((kind) => vi.waitFor(() => expect(store.collection(kind).read().loaded).toBe(true))),
+  );
 
 let dbCount = 0;
 const freshName = () => `tideline-commands-${++dbCount}`;
@@ -43,6 +50,7 @@ const appliers: Record<string, Applier> = {
 async function open(name = freshName()) {
   const storage = await openIndexedDbStorage(name);
   const store = await openLocalStore({ storage, schemaHash: "h1" });
+  await loaded(store, "note");
   const outbox = await openOutbox(storage);
   const commands = openCommands({ store, outbox, appliers });
   const notes = store.collection("note");

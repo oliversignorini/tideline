@@ -7,12 +7,26 @@ import type { Row, RowRef, Scope, Uuid } from "@tideline/protocol";
 import type { Outbox, OutboxEntry } from "./outbox.ts";
 import type { LocalStore } from "./store.ts";
 
-/** A collection definition: the row data of one kind. Type-only; the server still decides. */
+/**
+ * How a client holds a kind (docs/protocol.md, "Partial pull" and "Loading"). Eager, the
+ * default: every row. Windowed: the rows in the server's windows named here. On demand: only
+ * what a read asked for by key, at most `max` rows (default 1000). Eager and windowed kinds bootstrap in
+ * `priority` order, lowest first.
+ */
+export type Load =
+  | { mode?: "eager"; priority?: number }
+  | { mode: "windowed"; windows: string[]; priority?: number }
+  | { mode: "on_demand"; max?: number };
+
+/** A collection definition: the row data of one kind, typed only (the server still decides),
+ * and how it loads. */
 export interface CollectionDef<Data extends object = Record<string, unknown>> {
   readonly data?: Data;
+  readonly load?: Load;
 }
 /** Defines a collection whose rows hold `Data`: `{ note: collection<Note>() }`. */
-export const collection = <Data extends object>(): CollectionDef<Data> => ({});
+export const collection = <Data extends object>(load?: Load): CollectionDef<Data> =>
+  load ? { load } : {};
 /** An app's collection definitions, by kind. */
 export type Collections = Record<string, CollectionDef<object>>;
 /** The row data a collection definition gives its kind. */
@@ -73,14 +87,24 @@ export function openCommands({
 }): Commands {
   // shortcut: every rebuild replays the whole live outbox; fine for a few hundred commands,
   // apply incrementally on run if outboxes grow past that.
-  /** Throws if `strict`, the command being run, fails to apply. */
+  /**
+   * Throws if `strict`, the command being run, fails to apply. If it failed having read a row
+   * the client may not hold, returns those rows' kinds as `unsure` instead.
+   */
   function replay(entries: readonly OutboxEntry[], strict?: OutboxEntry) {
     const pending = new Map<string, Map<string, Row | null>>();
+    let unsure: string[] = [];
+    // The kinds of the rows an applier read that the client may not hold: not all on hand.
+    let missed = new Set<string>();
     const read = (kind: string, id: string) => {
       const row = pending.get(kind)?.get(id);
-      return row === undefined ? store.synced(kind, id) : (row ?? undefined);
+      if (row !== undefined) return row ?? undefined;
+      const synced = store.synced(kind, id);
+      if (!synced && !store.complete(kind)) missed.add(kind);
+      return synced;
     };
     for (const entry of entries) {
+      missed = new Set();
       const { scope, command } = entry;
       // One command's writes land together or not at all.
       const writes = new Map<string, Map<string, Row | null>>();
@@ -116,7 +140,10 @@ export function openCommands({
         applier(tx as never, structuredClone(command.args) as never);
       } catch (error) {
         // On a rebuild the server decides: a command that no longer applies shows nothing.
-        if (entry === strict) throw error;
+        // So does one that read a row the client doesn't hold: it still goes (docs/protocol.md,
+        // "Loading").
+        if (entry === strict && !missed.size) throw error;
+        if (entry === strict) unsure = [...missed];
         continue;
       }
       for (const [kind, rows] of writes) {
@@ -125,13 +152,14 @@ export function openCommands({
         for (const [id, row] of rows) into.set(id, row);
       }
     }
-    return pending;
+    return { pending, unsure };
   }
 
   const live = () => outbox.all().filter((e) => LIVE.has(e.state));
-  const rebase = () => store.setPending(replay(live()));
+  const rebase = () => store.setPending(replay(live()).pending);
 
   rebase(); // commands queued before a reload show again
+  store.onLoad(rebase); // a kind read from disk: its synced rows are what commands build on
   return {
     rebase,
     async run(scope, name, args, { base_versions } = {}) {
@@ -140,7 +168,13 @@ export function openCommands({
         throw new Error(`"${name}" is not a command name.`);
       const command = { id: uuidv7(), name, args, ...(base_versions && { base_versions }) };
       const entry: OutboxEntry = { scope, command, state: "queued" };
-      store.setPending(replay([...live(), entry], entry));
+      let replayed = replay([...live(), entry], entry);
+      // A kind still on its way from disk may turn out held in full: then the throw stands.
+      if (replayed.unsure.length) {
+        await Promise.all(replayed.unsure.map((kind) => store.load(kind).catch(() => {})));
+        replayed = replay([...live(), entry], entry);
+      }
+      store.setPending(replayed.pending);
       await outbox.update((queue) => [...queue, entry]);
       return entry.command.id;
     },

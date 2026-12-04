@@ -49,7 +49,65 @@
           "minimum": 1,
           "default": 500,
           "description": "A limit over 2000 is read as 2000."
+        },
+        "kinds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Kind" },
+          "description": "A partial pull: every row of these kinds. Comma-separated on the wire."
+        },
+        "windows": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Window" },
+          "description": "A partial pull: the rows in these windows. Comma-separated on the wire."
         }
+      }
+    },
+    "Window": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}$" },
+    "FetchKey": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": { "kind": { "$ref": "#/$defs/Kind" }, "id": { "$ref": "#/$defs/Uuid" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "field", "value"],
+          "properties": {
+            "kind": { "$ref": "#/$defs/Kind" },
+            "field": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+            "value": {
+              "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }]
+            }
+          }
+        }
+      ]
+    },
+    "FetchRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "keys"],
+      "properties": {
+        "scope": { "$ref": "#/$defs/Scope" },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/FetchKey" }
+        }
+      }
+    },
+    "FetchResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "seq", "epoch", "rows"],
+      "properties": {
+        "scope": { "$ref": "#/$defs/Scope" },
+        "seq": { "$ref": "#/$defs/Seq" },
+        "epoch": { "$ref": "#/$defs/Epoch" },
+        "rows": { "type": "array", "items": { "$ref": "#/$defs/Row" } }
       }
     },
     "PullResponse": {

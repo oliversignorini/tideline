@@ -28,6 +28,8 @@ const MESSAGES = [
   "PushRequest",
   "PushResponse",
   "StreamEvent",
+  "FetchRequest",
+  "FetchResponse",
   "ErrorResponse",
 ];
 

@@ -74,10 +74,12 @@ def test_the_whole_suite_passes(demo: str) -> None:
     run = subprocess.run(
         [node, "packages/protocol/src/bin/conformance.ts", demo],
         cwd=REPO,
-        # Per-row visibility (#48) is not in this adapter yet: #88 drops this skip.
+        # Per-row visibility (#48) and partial sync (#50) are not in this adapter yet: their
+        # follow-ups (#88 for visibility, #99 for partial sync) drop these skips.
         env={
             **os.environ,
-            "TIDELINE_SKIP_CHECKS": "filtered pull,revoked row,granted row,unseen row write",
+            "TIDELINE_SKIP_CHECKS": "filtered pull,revoked row,granted row,unseen row write,"
+            "windowed bootstrap,entering a window,leaving a window,on-demand fetch,unasked kind",
         },
         capture_output=True,
         text=True,

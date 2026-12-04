@@ -91,7 +91,7 @@ const Notes = defineComponent(() => {
   return () => [
     h(
       "ul",
-      notes.value.map((n) => h("li", { key: n.id }, n.data.title)),
+      notes.value.rows.map((n) => h("li", { key: n.id }, n.data.title)),
     ),
     h(
       "p",
@@ -175,6 +175,18 @@ it("refuses a client opened without a collection the composables are typed by", 
   expect(String(error)).toMatch(/collection "note"/);
 });
 
+it("reports a kind not loaded on the first render, never an empty list", async () => {
+  const client = await open();
+  const seen: unknown[] = [];
+  const Probe = defineComponent(() => {
+    const notes = useCollection("note");
+    return () => (seen.push(notes.value), null);
+  });
+  mount(client, Probe);
+  expect(seen[0]).toEqual({ loaded: false, rows: [] });
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ loaded: true, rows: [] }));
+});
+
 it("refuses a composable outside the Provider", () => {
   const app = createApp(defineComponent(() => (useCollection("note"), () => null)));
   let error: unknown;
@@ -188,7 +200,9 @@ it("refuses a composable outside the Provider", () => {
 /** Compile-time checks, never run: `pnpm typecheck` fails if these stop holding. */
 export function typedComposables() {
   const notes = useCollection("note");
-  expectTypeOf(notes.value[0]!.data).toEqualTypeOf<Note>();
+  expectTypeOf(notes.value.loaded).toEqualTypeOf<boolean>();
+  expectTypeOf(notes.value.rows[0]!.data).toEqualTypeOf<Note>();
+  useCollection("note", { field: "title", value: "Hello" });
   // @ts-expect-error not a collection
   useCollection("task");
 

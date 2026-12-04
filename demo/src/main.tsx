@@ -16,7 +16,7 @@ const { Provider, useCollection, useCommand, useSyncStatus } = createTideline({
 const { user, scope, device, url, schemaHash, headers } = demoConfig(location.search);
 
 function Notes() {
-  const notes = useCollection("note");
+  const { rows: notes } = useCollection("note");
   const status = useSyncStatus();
   const create = useCommand("notes.create");
   const rename = useCommand("notes.rename");

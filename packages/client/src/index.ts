@@ -3,7 +3,7 @@ export type { Storage, StorageOp, StoreName } from "./storage.ts";
 export { openSqliteStorage } from "./sqlite.ts";
 export type { SqliteDatabase } from "./sqlite.ts";
 export { openLocalStore } from "./store.ts";
-export type { Collection, LocalStore, Pending } from "./store.ts";
+export type { Collection, Key, LocalStore, Pending, Read } from "./store.ts";
 export { collection, openCommands } from "./commands.ts";
 export type {
   AnyApplier,
@@ -13,6 +13,7 @@ export type {
   Collections,
   Commands,
   DataOf,
+  Load,
 } from "./commands.ts";
 export {
   acknowledge,

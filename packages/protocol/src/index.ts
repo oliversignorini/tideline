@@ -30,6 +30,10 @@ export interface PullQuery {
   since?: number;
   epoch?: string;
   limit?: number;
+  /** A partial pull (either set): every row of these kinds. */
+  kinds?: string[];
+  /** A partial pull: rows in these windows, as `kind.window`. */
+  windows?: string[];
 }
 
 export interface PullResponse {
@@ -76,6 +80,24 @@ export interface PushResponse {
   results: Receipt[];
 }
 
+/** One key of a fetch: a row by id, or every row of a kind whose `data[field]` is `value`. */
+export type FetchKey =
+  { kind: string; id: Uuid } | { kind: string; field: string; value: string | number | boolean };
+
+/** `POST {base}/fetch`: rows of a kind held on demand. */
+export interface FetchRequest {
+  scope: Scope;
+  keys: FetchKey[];
+}
+
+export interface FetchResponse {
+  scope: Scope;
+  /** The scope's position when the rows were read. */
+  seq: number;
+  epoch: string;
+  rows: Row[];
+}
+
 /** The `data` of a `seq` event on `GET {base}/stream`. */
 export interface StreamEvent {
   scope: Scope;
@@ -88,6 +110,8 @@ export const MAX_PUSH_COMMANDS = 200;
 export const MAX_PUSH_BYTES = 1024 * 1024;
 /** A pull's largest page: a bigger `limit` is read as this. */
 export const MAX_PULL_LIMIT = 2000;
+/** A fetch's most keys. */
+export const MAX_FETCH_KEYS = 100;
 
 /**
  * The wire protocol's version (docs/protocol.md, "Versions"): an integer, separate from the

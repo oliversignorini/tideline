@@ -75,12 +75,12 @@ async function elsewhere(id: string, title: string) {
   expect(results[0]!.status).toBe("accepted");
 }
 
-async function open(page: Page, requests: string[]) {
+async function open(page: Page, requests: string[], search = "") {
   page.on("pageerror", (error) => pageErrors.push(error));
   page.on("request", (r) => {
     if (new URL(r.url()).pathname.startsWith("/api/")) requests.push(r.url());
   });
-  await page.goto(origin);
+  await page.goto(`${origin}/${search}`);
   await page.waitForFunction(() => "client" in globalThis);
 }
 
@@ -312,6 +312,27 @@ it("gives every tab the sync status, and tells it of each outbox change", async 
   await second.waitForFunction(() => client.leading());
   await second.waitForFunction(() => client.status().pending === 3);
   expect(await heard()).toContain(3);
+  expect(pageErrors).toEqual([]);
+  await context.close();
+}, 60_000);
+
+it("fetches through the leader what a follower reads on demand, and shows it in both", async () => {
+  const id = crypto.randomUUID();
+  await elsewhere(id, "fetched for the follower");
+  const context = await browser.newContext();
+  const [first, second] = [await context.newPage(), await context.newPage()];
+  const secondRequests: string[] = [];
+  await open(first, [], "?on_demand");
+  await first.waitForFunction(() => client.leading());
+  await open(second, secondRequests, "?on_demand");
+  const loaded = (page: Page) =>
+    page.waitForFunction((id) => {
+      const read = client.store.collection("note").read({ id });
+      return read.loaded && read.rows[0]?.data.title === "fetched for the follower";
+    }, id);
+  await loaded(second);
+  await loaded(first);
+  expect(secondRequests).toEqual([]);
   expect(pageErrors).toEqual([]);
   await context.close();
 }, 60_000);

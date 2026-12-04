@@ -4,12 +4,15 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import type {
   Command,
   ErrorResponse,
+  FetchKey,
+  FetchResponse,
   PullResponse,
   Receipt,
   RowRef,
   StreamEvent,
 } from "./index.ts";
 import {
+  MAX_FETCH_KEYS,
   MAX_PULL_LIMIT,
   MAX_PUSH_BYTES,
   MAX_PUSH_COMMANDS,
@@ -45,6 +48,15 @@ export const VISIBILITY_CHECKS = [
   "revoked row",
   "granted row",
   "unseen row write",
+];
+
+/** The partial sync checks (#50), for an adapter that skips them until it has windows and fetch. */
+export const PARTIAL_CHECKS = [
+  "windowed bootstrap",
+  "entering a window",
+  "leaving a window",
+  "on-demand fetch",
+  "unasked kind",
 ];
 
 export interface CheckResult {
@@ -115,6 +127,11 @@ export async function runConformance(
         expect(res.status === 200, `pull ${JSON.stringify(q)} answered ${res.status}`);
         return valid<PullResponse>("PullResponse", await res.json());
       },
+      async fetch(scope: string, keys: FetchKey[]) {
+        const res = await call("/fetch", { method: "POST", body: JSON.stringify({ scope, keys }) });
+        expect(res.status === 200, `fetch answered ${res.status}`);
+        return valid<FetchResponse>("FetchResponse", await res.json());
+      },
       async push(scope: string, commands: Command[]) {
         const res = await pushRaw(scope, commands);
         expect(res.status === 200, `push answered ${res.status}`);
@@ -137,6 +154,17 @@ export async function runConformance(
     name: "notes.create",
     args: { id: uuid(), title, ...(priv && { private: true }) },
   });
+  const createDone = (title: string): Command => {
+    const c = create(title);
+    return { ...c, args: { ...c.args, done: true } };
+  };
+  const setDone = (id: string, done: boolean): Command => ({
+    id: uuid(),
+    name: "notes.set_done",
+    args: { id, done },
+  });
+  /** A partial pull of the demo's one window. */
+  const OPEN = { windows: "note.open" };
   const hide = (id: string): Command => ({ id: uuid(), name: "notes.hide", args: { id } });
   const show = (id: string): Command => ({ id: uuid(), name: "notes.show", args: { id } });
   const rename = (id: string, title: string, base_versions?: RowRef[]): Command => ({
@@ -158,11 +186,18 @@ export async function runConformance(
     (await (scope === scopeA ? a : b).pull(scope, { limit: 1 })).epoch;
   const ids = (refs: RowRef[]) => refs.map((r) => r.id);
   /** Every page of a scope after `since`, as one: the rows and tombstones it named. */
-  async function drain(c: ReturnType<typeof client>, scope: string, since: number, epoch: string) {
+  async function drain(
+    c: ReturnType<typeof client>,
+    scope: string,
+    since: number,
+    epoch: string,
+    partial: Record<string, string> = {},
+  ) {
     const all = { seq: since, rows: [] as string[], deleted: [] as string[] };
     for (let pages = 1; ; pages++) {
       expect(pages <= MAX_PAGES, `still has_more after ${MAX_PAGES} pages`);
-      const page = await c.pull(scope, { since: all.seq, epoch, limit: MAX_PULL_LIMIT });
+      const q = { since: all.seq, epoch, limit: MAX_PULL_LIMIT, ...partial };
+      const page = await c.pull(scope, q);
       expect(!page.reset, "a pull in the current epoch must not reset");
       all.seq = page.seq;
       all.rows.push(...ids(page.rows));
@@ -472,6 +507,139 @@ export async function runConformance(
           quiet.rows.length === 0 && quiet.deleted.length === 0,
           "a denied write writes nothing",
         );
+      },
+    ],
+    [
+      "windowed bootstrap",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [open, done] = [create("open"), createDone("done")];
+        await commit(scopeA, open, done);
+        const boot = await drain(a, scopeA, 0, epoch, OPEN);
+        expect(
+          boot.rows.includes(noteId(open)),
+          "a windowed bootstrap must carry rows in the window",
+        );
+        expect(
+          !boot.rows.includes(noteId(done)) && !boot.deleted.includes(noteId(done)),
+          "a windowed bootstrap must carry nothing about rows outside the window",
+        );
+        await expectError(
+          await a.pullRaw(scopeA, { windows: "note.conformance_none" }),
+          400,
+          "invalid_request",
+        );
+      },
+    ],
+    [
+      "entering a window",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const note = createDone("closed, then reopened");
+        const [made] = await commit(scopeA, note);
+        const before = await drain(a, scopeA, made!.seq - 1, epoch, OPEN);
+        expect(!before.rows.includes(noteId(note)), "a row outside the window must not arrive");
+        await commit(scopeA, setDone(noteId(note), false));
+        const after = await drain(a, scopeA, before.seq, epoch, OPEN);
+        expect(after.rows.includes(noteId(note)), "a row entering the window must arrive");
+      },
+    ],
+    [
+      "leaving a window",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        // A client may hold a row logged after its `since`: one that two cursors joined at the
+        // lower place brought (docs/protocol.md, "Partial pull"). It must leave too.
+        const [anchor] = await commit(scopeA, create("anchor"));
+        const joined = create("open, joined, then closed");
+        const [made0] = await commit(scopeA, joined);
+        const held = await drain(a, scopeA, made0!.seq - 1, epoch, OPEN);
+        expect(held.rows.includes(noteId(joined)), "a row in the window must arrive");
+        await commit(scopeA, setDone(noteId(joined), true));
+        const low = await drain(a, scopeA, anchor!.seq, epoch, OPEN);
+        expect(
+          low.deleted.includes(noteId(joined)) && !low.rows.includes(noteId(joined)),
+          "a row leaving the window must reach a pull whose since is before it was logged, as a tombstone",
+        );
+        const note = create("open, then closed");
+        const [made] = await commit(scopeA, note);
+        const before = await drain(a, scopeA, made!.seq - 1, epoch, OPEN);
+        expect(before.rows.includes(noteId(note)), "a row in the window must arrive");
+        await commit(scopeA, setDone(noteId(note), true));
+        // drain refuses a reset: leaving is no reset.
+        const after = await drain(a, scopeA, before.seq, epoch, OPEN);
+        expect(
+          after.deleted.includes(noteId(note)) && !after.rows.includes(noteId(note)),
+          "a row leaving the window must reach the client as a tombstone",
+        );
+        const whole = await drain(a, scopeA, before.seq, epoch);
+        expect(whole.rows.includes(noteId(note)), "a whole pull still carries the row");
+      },
+    ],
+    [
+      "on-demand fetch",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const title = `fetched ${uuid()}`;
+        const [one, two, other, mine] = [
+          create(title),
+          create(title),
+          create("not fetched"),
+          create("ann's only", true),
+        ];
+        await commit(scopeA, one, two, other, mine);
+        const got = await a2.fetch(scopeA, [
+          { kind: "note", id: noteId(one) },
+          { kind: "note", id: noteId(mine) },
+          { kind: "note", field: "title", value: title },
+        ]);
+        expect(got.epoch === epoch, "a fetch carries the scope's epoch");
+        expect(
+          same(ids(got.rows).sort(), [noteId(one), noteId(two)].sort()),
+          `a fetch must return each row its keys name once, and none the caller may not see: ${ids(got.rows)}`,
+        );
+        await commit(scopeA, rename(noteId(one), "renamed"));
+        const page = await a2.pull(scopeA, { since: got.seq, epoch, kinds: "note" });
+        const row = page.rows.find((r) => r.id === noteId(one));
+        expect(row?.data.title === "renamed", "a pull naming the kind keeps fetched rows current");
+        const tooMany = Array.from({ length: MAX_FETCH_KEYS + 1 }, () => ({
+          kind: "note",
+          id: uuid(),
+        }));
+        await expectError(
+          await a.call("/fetch", {
+            method: "POST",
+            body: JSON.stringify({ scope: scopeA, keys: tooMany }),
+          }),
+          400,
+          "invalid_request",
+        );
+        await expectError(
+          await b.call("/fetch", {
+            method: "POST",
+            body: JSON.stringify({ scope: scopeA, keys: [{ kind: "note", id: noteId(one) }] }),
+          }),
+          403,
+          "scope_forbidden",
+        );
+      },
+    ],
+    [
+      "unasked kind",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [anchor] = await commit(scopeA, create("anchor"));
+        const doomed = create("doomed");
+        await commit(scopeA, create("not asked for"), doomed);
+        const [last] = await commit(scopeA, del(noteId(doomed)));
+        const page = await drain(a, scopeA, anchor!.seq - 1, epoch, {
+          kinds: "conformance_other",
+        });
+        expect(
+          page.rows.length === 0 && page.deleted.length === 0,
+          "a pull must carry nothing of a kind it did not ask for, not even a tombstone",
+        );
+        expect(page.seq >= last!.seq, "a pull of nothing still moves seq");
       },
     ],
     [
