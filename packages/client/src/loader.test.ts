@@ -23,8 +23,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A client whose fetch requests are logged with their keys; `fail` answers them 500. */
-async function open({ fail = (): boolean => false, lead = true, batchMs = 50 } = {}) {
+/** A client whose fetch requests are logged with their keys; `fail` answers them 500, `failPull` its pulls. */
+async function open({
+  fail = (): boolean => false,
+  failPull = (): boolean => false,
+  lead = true,
+  batchMs = 50,
+} = {}) {
   const server = createDemoServer();
   for (let n = 1; n <= 25; n++)
     await server.handle(
@@ -53,6 +58,8 @@ async function open({ fail = (): boolean => false, lead = true, batchMs = 50 } =
     batchMs,
     fetch: async (input, init) => {
       const req = new Request(input, init);
+      if (new URL(req.url).pathname === "/pull" && failPull())
+        return Response.json({ error: { code: "internal_error" } }, { status: 500 });
       if (new URL(req.url).pathname === "/fetch") {
         fetches.push((await req.clone().json()) as { keys: unknown[] });
         if (fail()) return Response.json({ error: { code: "internal_error" } }, { status: 500 });
@@ -133,4 +140,43 @@ it("rejects a prefetch the server refuses, and one an on-demand kind can never a
   const { client } = await open();
   await expect(client.prefetch("note", { id: "not-a-uuid" })).rejects.toThrow();
   await expect(client.prefetch("note")).rejects.toThrow(/key/);
+});
+
+it("hands out one promise per set while it loads", async () => {
+  const { client } = await open();
+  const first = client.prefetch("note", { id: id(1) });
+  expect(client.prefetch("note", { id: id(1) })).toBe(first);
+  await first;
+});
+
+it("rejects only the refused key: the rest of the batch loads and the round succeeds", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { client } = await open();
+  const good = client.prefetch("note", { id: id(1) });
+  const bad = client.prefetch("note", { id: "not-a-uuid" });
+  await expect(bad).rejects.toThrow();
+  await good;
+  await client.sync();
+  expect(client.status().error).toBeUndefined();
+  // Asked again, it is refused again, without a request.
+  await expect(client.prefetch("note", { id: "not-a-uuid" })).rejects.toThrow();
+});
+
+it("keeps waiting through rounds that fail before its fetch is sent", async () => {
+  let failing = true;
+  const { client, fetches } = await open({ failPull: () => failing });
+  let outcome: string | undefined;
+  const ask = client.prefetch("note", { id: id(1) });
+  ask.then(
+    () => (outcome = "loaded"),
+    () => (outcome = "rejected"),
+  );
+  await client.sync().catch(() => {});
+  await client.sync().catch(() => {});
+  expect(client.status().error).toBeDefined();
+  expect(outcome).toBeUndefined();
+  failing = false;
+  await client.sync();
+  await ask;
+  expect(fetches).toHaveLength(1);
 });
