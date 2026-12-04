@@ -62,9 +62,13 @@ export interface SyncStatus {
   protocolMismatch?: { supported: number[] };
 }
 
+/** Only a 426 with the protocol_mismatch body: a proxy's bare 426, or the code on another status, is retried. */
+const isMismatch = (error: unknown): error is SyncError =>
+  error instanceof SyncError && error.status === 426 && error.code === "protocol_mismatch";
+
 /** The status `error` reads as: `protocolMismatch` when the server refused our protocol. */
 export const statusOf = (online: boolean, pending: number, error: unknown): SyncStatus =>
-  error instanceof SyncError && error.code === "protocol_mismatch"
+  isMismatch(error)
     ? { online, pending, error, protocolMismatch: { supported: error.supported ?? [] } }
     : { online, pending, error };
 
@@ -96,7 +100,8 @@ const BY_STATUS: Record<number, string> = {
 };
 
 /** Failures that stop syncing until the app opens a new loop: retrying asks the same again. */
-const STOPS = new Set(["unauthenticated", "protocol_mismatch"]);
+const stops = (e: unknown) =>
+  isMismatch(e) || (e instanceof SyncError && e.code === "unauthenticated");
 
 const cursorKey = (scope: Scope) => `cursor:${scope}`;
 const rowKey = ({ kind, id }: RowRef) => `${kind}/${id}`;
@@ -329,9 +334,7 @@ export async function openSync({
     const code = (e: unknown) => (e instanceof SyncError ? e.code : undefined);
     if (failures.length)
       throw (
-        failures.find((e) => STOPS.has(code(e) ?? "")) ??
-        failures.find((e) => code(e) !== "invalid_request") ??
-        failures[0]
+        failures.find(stops) ?? failures.find((e) => code(e) !== "invalid_request") ?? failures[0]
       );
   }
 
@@ -378,7 +381,7 @@ export async function openSync({
       lastError = error;
       report();
       const code = error instanceof SyncError ? error.code : undefined;
-      if (code && STOPS.has(code)) {
+      if (stops(error)) {
         stopped = error as SyncError;
         stopListening();
       }

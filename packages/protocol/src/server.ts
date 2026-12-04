@@ -415,10 +415,10 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
   async function route(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const path = `${req.method} ${url.pathname}`;
-    if (!["GET /pull", "POST /push", "GET /stream"].includes(path))
-      return new Response(null, { status: 404 });
     const mismatch = protocolMismatch(req);
     if (mismatch) return mismatch;
+    if (!["GET /pull", "POST /push", "GET /stream"].includes(path))
+      return new Response(null, { status: 404 });
     const user = options.authenticate(req);
     if (user === null) return fail(401, "unauthenticated", "Sign in first.");
     const forbidden = () => fail(403, "scope_forbidden", "You can't read this scope.");

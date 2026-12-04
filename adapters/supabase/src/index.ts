@@ -347,10 +347,8 @@ export function createTideline<User>(options: TidelineOptions<User>) {
     });
   }
 
-  /** Signs the caller in, or the 426 or 401 to send. */
+  /** Signs the caller in, or the 401 to send. */
   async function signIn(req: Request): Promise<{ user: User } | Response> {
-    const mismatch = protocolMismatch(req);
-    if (mismatch) return mismatch;
     const user = await options.authenticate(req);
     return user == null ? fail(401, "unauthenticated", "Sign in first.") : { user };
   }
@@ -361,6 +359,8 @@ export function createTideline<User>(options: TidelineOptions<User>) {
   };
 
   async function GET(req: Request): Promise<Response> {
+    const mismatch = protocolMismatch(req);
+    if (mismatch) return mismatch;
     try {
       const url = new URL(req.url);
       const route = url.pathname.split("/").at(-1);
@@ -384,6 +384,8 @@ export function createTideline<User>(options: TidelineOptions<User>) {
   }
 
   async function POST(req: Request): Promise<Response> {
+    const mismatch = protocolMismatch(req);
+    if (mismatch) return mismatch;
     try {
       if (!new URL(req.url).pathname.endsWith("/push")) return new Response(null, { status: 404 });
       const caller = await signIn(req);
