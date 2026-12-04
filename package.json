@@ -7,16 +7,18 @@
   },
   "scripts": {
     "bootstrap": "pnpm install --frozen-lockfile && uv sync --frozen --directory adapters/django && pnpm --filter @tideline/client exec playwright-core install chromium",
-    "lint": "eslint . && prettier --check . && uv run --locked --directory adapters/django ruff check . ../../packages/cli && uv run --locked --directory adapters/django ruff format --check . ../../packages/cli",
+    "lint": "node scripts/release.ts check && eslint . && prettier --check . && uv run --locked --directory adapters/django ruff check . ../../packages/cli && uv run --locked --directory adapters/django ruff format --check . ../../packages/cli",
     "typecheck": "pnpm -r typecheck",
     "check": "pnpm lint && pnpm typecheck",
-    "test": "pnpm -r test",
+    "test": "pnpm -r test && vitest run --dir scripts",
     "conformance": "node packages/protocol/src/bin/conformance.ts",
     "reference-server": "node packages/protocol/src/bin/reference-server.ts",
     "vendor": "node packages/protocol/src/bin/vendor.ts",
-    "pack:check": "node scripts/pack-check.ts"
+    "pack:check": "node scripts/pack-check.ts",
+    "changeset": "node scripts/release.ts changeset"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.1.0",
     "@eslint/js": "^9.39.5",
     "@types/node": "^22.20.5",
     "eslint": "^9.39.5",
