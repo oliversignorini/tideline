@@ -46,6 +46,8 @@ export interface LocalStore {
   collection(kind: string): Collection;
   /** Writes synced rows (server state). Shows at once; the promise settles when the write is on disk. */
   write(change: { put?: Row[]; delete?: RowRef[] }): Promise<void>;
+  /** Reads `kind` from disk, once; settles when it is read. */
+  load(kind: string): Promise<void>;
   /** A synced row, without pending effects. Starts reading its kind from disk. */
   synced(kind: string, id: string): Row | undefined;
   /** Whether a pending command shows this row. */
@@ -301,6 +303,8 @@ export async function openLocalStore({
       changed(byKind.keys());
       return saved;
     },
+
+    load: (kind) => load(kind),
 
     synced(kind, id) {
       void load(kind);

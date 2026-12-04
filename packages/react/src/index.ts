@@ -1,6 +1,6 @@
 // React bindings: a Provider holding the client `openClient` returns, and hooks typed from the
 // app's own collection and command definitions. Every read is `useSyncExternalStore`.
-import type { AnyApplier, Client, Collections, DataOf } from "@tideline/client";
+import type { AnyApplier, Client, Collections, DataOf, Key } from "@tideline/client";
 import type { RowRef, Scope, Uuid } from "@tideline/protocol";
 import {
   createContext,
@@ -17,9 +17,15 @@ export interface TypedRow<Kind extends string, Data> extends RowRef {
   data: Data;
 }
 
-// shortcut: the local store exists only in the browser, so a server render shows no rows and
-// an offline, idle status; hydrate-from-server data would need a server snapshot API.
-const NO_ROWS: readonly never[] = [];
+/** A read of a collection: `loaded` is false until the rows asked for are on hand. */
+export interface TypedRead<Kind extends string, Data> {
+  loaded: boolean;
+  rows: readonly TypedRow<Kind, Data>[];
+}
+
+// shortcut: the local store exists only in the browser, so a server render shows nothing
+// loaded and an offline, idle status; hydrate-from-server data would need a server snapshot API.
+const SERVER_READ = { loaded: false, rows: [] };
 const SERVER_STATUS = { online: false, pending: 0, error: undefined };
 
 /**
@@ -46,17 +52,22 @@ export function createTideline<
     return createElement(Context.Provider, { value: client }, children);
   }
 
-  /** Every row of `kind`, pending commands' effects included. Re-renders when it changes. */
+  /**
+   * Every row of `kind`, or those `key` names, pending commands' effects included, and whether
+   * they are on hand: the first render of a kind still on disk is not loaded, never empty.
+   * Re-renders when it changes.
+   */
   function useCollection<Kind extends keyof C & string>(
     kind: Kind,
-  ): readonly TypedRow<Kind, DataOf<C, Kind>>[] {
+    key?: Key,
+  ): TypedRead<Kind, DataOf<C, Kind>> {
     const collection = useClient().store.collection(kind);
     // The store holds whatever the server sent; the definition is the app's word for it.
     return useSyncExternalStore(
       collection.subscribe,
-      collection.all,
-      () => NO_ROWS,
-    ) as readonly TypedRow<Kind, DataOf<C, Kind>>[];
+      () => collection.read(key),
+      () => SERVER_READ,
+    ) as TypedRead<Kind, DataOf<C, Kind>>;
   }
 
   /** Runs `name`: the result shows at once, the promise gives the command id once queued. */

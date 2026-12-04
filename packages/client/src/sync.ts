@@ -379,12 +379,11 @@ export async function openSync({
     const held = new Map(reset ? [] : cursor.rows.map((r) => [rowKey(r), r]));
     // An on-demand kind keeps what it holds, what a set it fetched covers and what a pending
     // command shows; the rest of its changes are dropped (docs/protocol.md, "Partial pull").
-    // A reset drops its records, so it keeps none of its rows: reads fetch them again.
+    // A reset drops its records, so it keeps only the pending ones: reads fetch the rest again.
     const adopted: RowRef[] = [];
     const rows = page.rows.filter((row) => {
       if (!onDemand.has(row.kind)) return true;
-      if (reset) return false;
-      if (held.has(rowKey(row)) || store.covers(row)) return true;
+      if (!reset && (held.has(rowKey(row)) || store.covers(row))) return true;
       if (!store.pending(row.kind, row.id)) return false;
       adopted.push(row);
       return true;
@@ -402,14 +401,17 @@ export async function openSync({
       done: (!reset && stream.done) || !page.has_more,
     };
     const streams = reset
-      ? // This stream goes on from here; every other part bootstraps again. Nothing on demand
-        // is held any more: it follows only the kinds a fetch is still asking for.
+      ? // This stream goes on from here; every other part bootstraps again. It keeps following
+        // every on-demand kind any stream followed or a fetch is asking for: pending rows come back.
         plan([
           {
             ...moved,
             tokens: moved.tokens && [
-              ...moved.tokens.filter((t) => !onDemand.has(t)),
-              ...new Set([...wanted.values()].map((w) => w.kind)),
+              ...new Set([
+                ...moved.tokens,
+                ...cursor.streams.flatMap((s) => s.tokens ?? []).filter((t) => onDemand.has(t)),
+                ...[...wanted.values()].map((w) => w.kind),
+              ]),
             ],
           },
         ])

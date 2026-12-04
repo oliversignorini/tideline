@@ -1,7 +1,7 @@
 // Vue bindings, the twin of `@tideline/react`: a Provider component holding the client
 // `openClient` returns, and composables typed from the app's own collection and command
 // definitions. Every read is a shallow ref kept current by the client's own subscribe.
-import type { AnyApplier, Client, Collections, DataOf, SyncStatus } from "@tideline/client";
+import type { AnyApplier, Client, Collections, DataOf, Key, SyncStatus } from "@tideline/client";
 import type { RowRef, Scope, Uuid } from "@tideline/protocol";
 import {
   defineComponent,
@@ -18,6 +18,12 @@ import {
 export interface TypedRow<Kind extends string, Data> extends RowRef {
   kind: Kind;
   data: Data;
+}
+
+/** A read of a collection: `loaded` is false until the rows asked for are on hand. */
+export interface TypedRead<Kind extends string, Data> {
+  loaded: boolean;
+  rows: readonly TypedRow<Kind, Data>[];
 }
 
 // shortcut: the local store exists only in the browser, and unlike the React bindings these
@@ -64,12 +70,16 @@ export function createTideline<
     },
   });
 
-  /** Every row of `kind`, pending commands' effects included. Updates when it changes. */
-  function useCollection<Kind extends keyof C & string>(kind: Kind) {
+  /**
+   * Every row of `kind`, or those `key` names, pending commands' effects included, and whether
+   * they are on hand: the first render of a kind still on disk is not loaded, never empty.
+   * Updates when it changes.
+   */
+  function useCollection<Kind extends keyof C & string>(kind: Kind, key?: Key) {
     const collection = useClient().store.collection(kind);
     // The store holds whatever the server sent; the definition is the app's word for it.
-    return track(collection.all, collection.subscribe) as Readonly<
-      Ref<readonly TypedRow<Kind, DataOf<C, Kind>>[]>
+    return track(() => collection.read(key), collection.subscribe) as Readonly<
+      Ref<TypedRead<Kind, DataOf<C, Kind>>>
     >;
   }
 

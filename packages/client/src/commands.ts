@@ -87,20 +87,24 @@ export function openCommands({
 }): Commands {
   // shortcut: every rebuild replays the whole live outbox; fine for a few hundred commands,
   // apply incrementally on run if outboxes grow past that.
-  /** Throws if `strict`, the command being run, fails to apply. */
+  /**
+   * Throws if `strict`, the command being run, fails to apply. If it failed having read a row
+   * the client may not hold, returns those rows' kinds as `unsure` instead.
+   */
   function replay(entries: readonly OutboxEntry[], strict?: OutboxEntry) {
     const pending = new Map<string, Map<string, Row | null>>();
-    // Set when an applier reads a row the client may not hold: its kind isn't all on hand.
-    let missed = false;
+    let unsure: string[] = [];
+    // The kinds of the rows an applier read that the client may not hold: not all on hand.
+    let missed = new Set<string>();
     const read = (kind: string, id: string) => {
       const row = pending.get(kind)?.get(id);
       if (row !== undefined) return row ?? undefined;
       const synced = store.synced(kind, id);
-      if (!synced && !store.complete(kind)) missed = true;
+      if (!synced && !store.complete(kind)) missed.add(kind);
       return synced;
     };
     for (const entry of entries) {
-      missed = false;
+      missed = new Set();
       const { scope, command } = entry;
       // One command's writes land together or not at all.
       const writes = new Map<string, Map<string, Row | null>>();
@@ -138,7 +142,8 @@ export function openCommands({
         // On a rebuild the server decides: a command that no longer applies shows nothing.
         // So does one that read a row the client doesn't hold: it still goes (docs/protocol.md,
         // "Loading").
-        if (entry === strict && !missed) throw error;
+        if (entry === strict && !missed.size) throw error;
+        if (entry === strict) unsure = [...missed];
         continue;
       }
       for (const [kind, rows] of writes) {
@@ -147,11 +152,11 @@ export function openCommands({
         for (const [id, row] of rows) into.set(id, row);
       }
     }
-    return pending;
+    return { pending, unsure };
   }
 
   const live = () => outbox.all().filter((e) => LIVE.has(e.state));
-  const rebase = () => store.setPending(replay(live()));
+  const rebase = () => store.setPending(replay(live()).pending);
 
   rebase(); // commands queued before a reload show again
   store.onLoad(rebase); // a kind read from disk: its synced rows are what commands build on
@@ -163,7 +168,13 @@ export function openCommands({
         throw new Error(`"${name}" is not a command name.`);
       const command = { id: uuidv7(), name, args, ...(base_versions && { base_versions }) };
       const entry: OutboxEntry = { scope, command, state: "queued" };
-      store.setPending(replay([...live(), entry], entry));
+      let replayed = replay([...live(), entry], entry);
+      // A kind still on its way from disk may turn out held in full: then the throw stands.
+      if (replayed.unsure.length) {
+        await Promise.all(replayed.unsure.map((kind) => store.load(kind).catch(() => {})));
+        replayed = replay([...live(), entry], entry);
+      }
+      store.setPending(replayed.pending);
       await outbox.update((queue) => [...queue, entry]);
       return entry.command.id;
     },

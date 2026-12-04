@@ -644,7 +644,7 @@ export function WidgetsSync({
 -  const [next, setNext] = useState<string | null>(null);
 -  const [loading, setLoading] = useState(true);
 -  const [rowPendingDelete, setRowPendingDelete] = useState<WidgetOut | null>(null);
-+  const synced = useCollection("widget");
++  const { loaded, rows: synced } = useCollection("widget");
 +  const status = useSyncStatus();
 +  const remove = useCommand("widgets.delete");
 +  const widgets = useMemo<WidgetRow[]>(
@@ -739,7 +739,7 @@ export function WidgetsSync({
    }
 
 -  const isEmpty = !loading && widgets.length === 0;
-+  const isEmpty = widgets.length === 0;
++  const isEmpty = loaded && widgets.length === 0;
 
    const createButton = (
      <Can code={createPerm}>
@@ -802,6 +802,7 @@ export function WidgetsSync({
 +      <DataTable
 +        columns={columns}
 +        data={widgets}
++        isLoading={!loaded}
 +        emptyState={
 +          <EmptyState
 +            icon={<Box />}

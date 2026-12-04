@@ -482,7 +482,7 @@ export function SyncedNotes({ userId }: { userId: string }) {
 }
 
 function NotesList() {
-  const notes = useCollection('note')
+  const { loaded, rows: notes } = useCollection('note')
   const status = useSyncStatus()
   const sorted = [...notes].sort((a, b) => b.data.created_at.localeCompare(a.data.created_at))
   return (
@@ -492,7 +492,9 @@ function NotesList() {
         {status.pending ? ` · ${status.pending} waiting to sync` : ''}
       </p>
       <div className="flex flex-col gap-3" data-testid="notes-list">
-        {sorted.length === 0 ? (
+        {!loaded ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : sorted.length === 0 ? (
           <p className="text-sm text-muted-foreground">No notes yet.</p>
         ) : (
           sorted.map((note) => {

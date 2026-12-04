@@ -307,8 +307,9 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       const visible = sees(user, q.scope, row);
       if (data && visible) {
         if (inPart({ kind, id, version, data })) rows.push({ kind, id, version, data });
-        // Out of every window it was asked by: a tombstone, if the caller could hold it.
-        else if (before.has(k)) deleted.push({ kind, id, version });
+        // Out of every window it was asked by: a tombstone unless this is a bootstrap. The
+        // caller may hold a row logged after `since` (two cursors joined at the lower one).
+        else if (since > 0) deleted.push({ kind, id, version });
       }
       // A row this caller can't see is only ever a tombstone when they could have held it.
       else if (visible || addressed) deleted.push({ kind, id, version });

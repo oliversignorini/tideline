@@ -60,7 +60,7 @@ const Notes = defineComponent(() => {
       ]),
       h(
         "ul",
-        [...notes.value]
+        [...notes.value.rows]
           .sort((a, b) => a.id.localeCompare(b.id))
           .map((note) =>
             h("li", { key: note.id }, [
