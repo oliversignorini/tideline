@@ -2,10 +2,11 @@
 
 namespace Tideline\Laravel\Tests;
 
-use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\Events\TransactionCommitting;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
+use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tideline\Laravel\CommandError;
@@ -141,21 +142,25 @@ final class PushTest extends TestCase
         $this->assertSame(['last', 3], [self::note($note)->title, (int) self::note($note)->version]);
     }
 
-    public function test_a_base_version_on_a_row_the_host_stores_upper_case_matches(): void
+    public function test_a_unique_violation_at_commit_fails_the_push_and_stores_nothing(): void
     {
-        // The wire's ids are lower case; the host's may not be.
-        Schema::create('shouts', function (Blueprint $table) {
-            $table->uuid('id')->primary();
-            $table->unsignedInteger('version');
+        // A host's deferred unique constraint fires at COMMIT, after the receipt was written:
+        // with no receipt left behind, the push fails so the client resends it.
+        $fail = true;
+        DB::connection()->getEventDispatcher()->listen(TransactionCommitting::class, function () use (&$fail) {
+            if ($fail) {
+                $fail = false;
+                // A failed COMMIT ends the transaction, as Postgres does.
+                DB::connection()->getPdo()->rollBack();
+                throw new UniqueConstraintViolationException('testing', 'COMMIT', [], new PDOException('UNIQUE constraint failed'));
+            }
         });
-        Tideline::rows('shout', fn (string $scope, array $ids) => DB::table('shouts')->whereIn('id', $ids)->get()
-            ->map(fn ($row) => ['id' => $row->id, 'version' => $row->version, 'data' => []]));
-        Tideline::command('notes.rename', fn () => null);
-        $id = strtoupper(self::uuid());
-        DB::table('shouts')->insert(['id' => $id, 'version' => 1]);
+        $create = self::create('dup');
 
-        [$receipt] = $this->push([self::rename(strtolower($id), 'x', 1, 'shout')]);
+        $this->assertSame(500, $this->send(['scope' => 'a', 'commands' => [$create]])->status());
+        $this->assertSame([0, 0], [DB::table('notes')->count(), DB::table('tideline_command_receipts')->count()]);
 
+        [$receipt] = $this->push([$create]);
         $this->assertSame('accepted', $receipt['status']);
     }
 

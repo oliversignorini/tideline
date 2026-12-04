@@ -6,7 +6,9 @@ use App\Notes;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use InvalidArgumentException;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tideline\Laravel\Pull;
@@ -258,9 +260,37 @@ final class PullTest extends TestCase
         $this->assertSame([1, 2, 3], $seqs);
     }
 
-    public function test_a_host_that_stores_uppercase_ids_gets_its_rows_not_tombstones(): void
+    public static function notLowerCaseIds(): array
     {
-        // A host may keep UUIDs upper case; the wire and the change log use lower case.
+        $id = (string) Str::uuid7();
+
+        return [
+            'upper case' => [strtoupper($id)],
+            'mixed case' => [substr($id, 0, 9).strtoupper(substr($id, 9))],
+            'not a uuid' => ['note-1'],
+        ];
+    }
+
+    #[DataProvider('notLowerCaseIds')]
+    public function test_record_change_refuses_an_id_not_a_lower_case_uuid_and_writes_nothing(string $id): void
+    {
+        DB::beginTransaction();
+        try {
+            Tideline::recordChange('a', 'note', $id, 1);
+            $this->fail("recordChange took $id");
+        } catch (InvalidArgumentException $e) {
+            $this->assertStringContainsString($id, $e->getMessage());
+        }
+        // Committed, so a write it made would stay.
+        DB::commit();
+
+        $this->assertSame([0, 0], [DB::table('tideline_changes')->count(), DB::table('tideline_sync_counters')->count()]);
+    }
+
+    public function test_pull_never_tombstones_a_row_that_exists(): void
+    {
+        // A host storing ids upper case: its write fails at recordChange, so its row is never
+        // logged under an id its rows hook can't find.
         Schema::create('shouts', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->unsignedInteger('version');
@@ -268,15 +298,18 @@ final class PullTest extends TestCase
         Tideline::rows('shout', fn (string $scope, array $ids) => DB::table('shouts')->whereIn('id', $ids)->get()
             ->map(fn ($row) => ['id' => $row->id, 'version' => $row->version, 'data' => []]));
         $id = strtoupper(self::uuid());
-        DB::transaction(function () use ($id) {
-            DB::table('shouts')->insert(['id' => $id, 'version' => 1]);
-            Tideline::recordChange('a', 'shout', $id, 1);
-        });
+        DB::table('shouts')->insert(['id' => $id, 'version' => 1]);
+        try {
+            DB::transaction(fn () => Tideline::recordChange('a', 'shout', $id, 1));
+            $this->fail("recordChange took $id");
+        } catch (InvalidArgumentException) {
+        }
+        $note = self::note('kept');
 
         $body = $this->ok();
 
         $this->assertSame([], $body['deleted']);
-        $this->assertSame([['shout', strtolower($id), 1]], array_map(fn ($r) => [$r['kind'], $r['id'], $r['version']], $body['rows']));
+        $this->assertSame([$note], self::ids($body['rows']));
     }
 
     // Access: the host's hooks decide (docs/protocol.md, "Errors").
