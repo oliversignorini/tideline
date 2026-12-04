@@ -1,0 +1,12 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "paths": {
+      "@/lib/db": ["./stubs/db.ts"],
+      "@/lib/tideline/server": ["./drizzle/server.ts"],
+      "server-only": ["./stubs/server-only.ts"]
+    }
+  },
+  "include": ["."]
+}
