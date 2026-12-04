@@ -273,3 +273,16 @@ def test_a_missing_scope_is_400(query: dict[str, Any]) -> None:
     response = Client().get("/tideline/pull", query, headers={"authorization": "Bearer ann"})
 
     assert _error(response) == (400, "invalid_request")
+
+
+@pytest.mark.parametrize("query", [{"scope": "a"}, {"scope": "a", "since": "x"}, {}])
+def test_another_protocol_version_is_426_before_anything_else(query: dict[str, Any]) -> None:
+    """Checked before sign-in and before the query is read (docs/protocol.md, "Versions")."""
+    response = Client().get("/tideline/pull", query, headers={"tideline-protocol": "2"})
+
+    assert response.status_code == 426
+    assert response.json()["error"] == {
+        "code": "protocol_mismatch",
+        "message": "This server speaks tideline protocol 1: update the app.",
+        "supported": [1],
+    }
