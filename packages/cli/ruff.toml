@@ -1,4 +1,4 @@
-# The Django templates, linted by `pnpm lint` as the app would lint them.
+# The Django templates and the keel fixtures, linted by `pnpm lint` as an app would lint them.
 line-length = 100
 target-version = "py312"
 
@@ -8,4 +8,4 @@ select = ["E", "F", "I", "UP", "B", "RUF"]
 [lint.per-file-ignores]
 # Appended to the app's settings and URLconf, where these names already exist.
 # Their noqa comments matter only once appended.
-"*.append.py" = ["F821", "RUF100"]
+"templates/django/*.append.py" = ["F821", "RUF100"]
