@@ -126,8 +126,9 @@ describe("init on a skiff-shaped app", () => {
   });
 
   it("gives the next steps in the app's own package manager", () => {
-    const { "pnpm-lock.yaml": _, ...npm } = SKIFF;
-    const result = init(app({ ...npm, "package-lock.json": "{}" }));
+    const npm: Record<string, string> = { ...SKIFF, "package-lock.json": "{}" };
+    delete npm["pnpm-lock.yaml"];
+    const result = init(app(npm));
     expect(result.install[0]).toMatch(/^npm install /);
     expect(result.next[1]).toContain("npm run db:generate && npm run db:migrate");
   });
