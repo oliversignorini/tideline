@@ -478,3 +478,29 @@ describe("second review round: resets, refusals, mode changes and bounds", () =>
     expect(notes.read({ field: "title", value: "open" }).loaded).toBe(false);
   });
 });
+
+describe("third review round: a reset during a fetch, the SQLite range", () => {
+  it("keeps following an on-demand kind when the epoch resets during its fetch", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: N1, title: "before" });
+    const c = await open({ server, collections: { note: collection({ mode: "on_demand" }) } });
+    await c.sync.sync();
+    // The epoch moves as the fetch arrives, after the client has followed the kind.
+    const handle = server.handle;
+    let bumped = false;
+    server.handle = (req) => {
+      if (!bumped && new URL(req.url).pathname === "/fetch") {
+        bumped = true;
+        server.bumpEpoch("a");
+      }
+      return handle(req);
+    };
+    const notes = c.store.collection("note");
+    notes.read({ id: N1 });
+    await vi.waitFor(() => expect(notes.read({ id: N1 }).loaded).toBe(true));
+
+    await elsewhere(server, "notes.rename", { id: N1, title: "after" });
+    await c.sync.sync();
+    expect(titles(notes.read({ id: N1 }).rows)).toEqual(["after"]);
+  });
+});
