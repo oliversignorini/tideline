@@ -498,12 +498,23 @@ export async function runConformance(
       async () => {
         const pullA = `/pull?${new URLSearchParams({ scope: scopeA })}`;
         // Every other check sends the matching version. Missing is read as version 1 for now.
-        const missing = await a.call(pullA, {}, null);
-        await missing.body?.cancel();
-        expect(
-          missing.status === 200,
-          `a request without ${PROTOCOL_HEADER} must be read as version 1: got ${missing.status}`,
-        );
+        const unversioned = create("unversioned");
+        const missing = {
+          pull: await a.call(pullA, {}, null),
+          push: await a.call(
+            "/push",
+            { method: "POST", body: JSON.stringify({ scope: scopeA, commands: [unversioned] }) },
+            null,
+          ),
+          stream: await a.call(`/stream?${new URLSearchParams({ scope: scopeA })}`, {}, null),
+        };
+        for (const [route, res] of Object.entries(missing)) {
+          await res.body?.cancel();
+          expect(
+            res.status === 200,
+            `a ${route} without ${PROTOCOL_HEADER} must be read as version 1: got ${res.status}`,
+          );
+        }
         const other = `${PROTOCOL_VERSION + 1}`;
         const made = create("unspoken");
         const refused = {

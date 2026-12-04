@@ -457,6 +457,20 @@ describe("sync loop", () => {
     await vi.advanceTimersByTimeAsync(120_000);
     await expect(c.sync.sync()).rejects.toMatchObject(mismatch);
     expect(c.requests.length).toBe(seen);
+    expect(c.sync.status().protocolMismatch).toEqual({ supported: [1] });
+  });
+
+  it("retries a 426 without the protocol_mismatch body, as a proxy may send it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const c = await open();
+    c.failWith(new Response("Upgrade Required", { status: 426 }));
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "internal_error", status: 426 });
+    expect(c.sync.status().protocolMismatch).toBeUndefined();
+    const seen = c.requests.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(c.sync.status().error).toBeUndefined());
+    expect(c.requests.length).toBeGreaterThan(seen);
   });
 
   it("reads a 401 without the error body, as a login page sends it, as sign in again", async () => {
