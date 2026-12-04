@@ -1,9 +1,9 @@
 {
   "name": "@tideline/laravel",
   "version": "0.0.0",
-  "private": true,
   "type": "module",
   "scripts": {
+    "prepublishOnly": "echo '@tideline/laravel ships on Packagist (tideline/laravel), never npm' && exit 1",
     "php": "docker build -q --target check -t tideline-laravel-check . && docker run --rm tideline-laravel-check composer",
     "lint": "pnpm php lint",
     "typecheck": "tsc && pnpm php analyse",

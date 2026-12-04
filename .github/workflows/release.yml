@@ -1,5 +1,6 @@
 # Release: a version tag on main runs the whole gate, then publishes every package
-# (npm and PyPI, OIDC trusted publishing, no stored tokens), creates the GitHub
+# (npm and PyPI by OIDC trusted publishing, no stored tokens; Packagist by pushing
+# adapters/laravel to its split repo with a deploy key), creates the GitHub
 # release from the changelog entry and installs the published versions back from
 # the registries. How a release happens: docs/releasing.md.
 #
@@ -7,9 +8,9 @@
 # from the self-hosted VPS runner. The `release` environment holds every run
 # until Ollie approves it.
 #
-# workflow_dispatch with dry_run (the default) runs every step, but both publish
+# workflow_dispatch with dry_run (the default) runs every step, but the publish
 # steps run with --dry-run and nothing after them runs. dry_run off from a tag
-# ref re-runs a real release (both publish steps skip files already published).
+# ref re-runs a real release (the publish steps skip what is already published).
 name: release
 on:
   push:
@@ -61,9 +62,12 @@ jobs:
 
       # Before anything is installed: only main, every package at one version (D18),
       # the tag that version, and a changelog entry for it.
-      - name: 'Guard: on main, one version, tag = version, changelog entry'
+      - name: 'Guard: on main, one version, tag = version, changelog entry, split key'
+        env:
+          SPLIT_KEY: ${{ secrets.LARAVEL_SPLIT_DEPLOY_KEY }}
         run: |
           node scripts/release.ts check
+          [ -n "$SPLIT_KEY" ] || { echo "::error::no LARAVEL_SPLIT_DEPLOY_KEY: Packagist would fail after npm and PyPI"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
             || { echo "::error::$GITHUB_SHA is not on main"; exit 1; }
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME
@@ -112,13 +116,18 @@ jobs:
             || { echo "::error::no local Supabase keys: the suite would skip"; exit 1; }
           pnpm --filter @tideline/supabase-demo exec vitest run src/conformance.test.ts
 
+      # Docker builds the demo on a fresh SQLite database; PHP never runs on the runner.
+      - name: 'Gate 5: conformance, Laravel adapter'
+        run: pnpm --filter @tideline/laravel exec vitest run conformance.test.ts
+
       - name: 'Gate 6: demo browser test, all three backends'
         run: pnpm --filter @tideline/demo exec vitest run src/demo.test.ts
 
       # pnpm publishes itself (no npm underneath) and does the OIDC exchange; provenance needs a public repo.
+      # @tideline/laravel ships on Packagist only (its prepublishOnly refuses npm).
       - name: 'Publish: npm'
         run: >-
-          pnpm publish -r --access public --no-git-checks
+          pnpm publish -r --filter '!@tideline/laravel' --access public --no-git-checks
           ${{ !github.event.repository.private && '--provenance' || '' }}
           ${{ env.DRY_RUN == 'true' && '--dry-run' || '' }}
 
@@ -128,6 +137,18 @@ jobs:
           uv build --out-dir dist
           if [ "$DRY_RUN" = true ]; then uv publish --dry-run --trusted-publishing never dist/*
           else uv publish --trusted-publishing always --check-url https://pypi.org/simple/ dist/*; fi
+
+      # Packagist reads the read-only split repo; its webhook picks up the tag. The dry run
+      # pushes with --dry-run, so it still proves the key and shows the tag it would push.
+      - name: 'Publish: Packagist (split repo)'
+        env:
+          SPLIT_KEY: ${{ secrets.LARAVEL_SPLIT_DEPLOY_KEY }}
+        run: |
+          key="$RUNNER_TEMP/split_key"
+          printf '%s\n' "$SPLIT_KEY" > "$key" && chmod 600 "$key"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          node scripts/release.ts split-laravel git@github.com:oliversignorini/tideline-laravel.git "$TAG" \
+            ${{ env.DRY_RUN == 'true' && '--dry-run' || '' }}
 
       - name: GitHub release
         if: env.DRY_RUN != 'true'
