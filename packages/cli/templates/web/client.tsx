@@ -25,6 +25,9 @@ export const appliers = {
     tx.put("item", args.id, { title: args.title, created_at: args.created_at }),
 };
 
+/** Where `tideline init` mounted the server's routes. */
+export const TIDELINE_URL = "__TIDELINE_URL__";
+
 /** Bump it when a collection's shape changes: every browser drops its copy and pulls again. */
 export const SCHEMA_HASH = "1";
 
@@ -55,7 +58,7 @@ export function TidelineSync({
       // One local database per user and scopes: a shared browser never shows one user another's data.
       name: `tideline-${userId}-${key}`,
       schemaHash: SCHEMA_HASH,
-      url: "__TIDELINE_URL__",
+      url: TIDELINE_URL,
       scopes: key.split(","),
       collections,
       appliers,
