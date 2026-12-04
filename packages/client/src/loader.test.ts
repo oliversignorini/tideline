@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 /** A client whose fetch requests are logged with their keys; `fail` answers them 500. */
-async function open({ fail = () => false } = {}) {
+async function open({ fail = () => false, lead = true } = {}) {
   const server = createDemoServer();
   for (let n = 1; n <= 25; n++)
     await server.handle(
@@ -60,7 +60,7 @@ async function open({ fail = () => false } = {}) {
     },
   });
   opened.push(client);
-  await vi.waitFor(() => expect(client.leading()).toBe(true));
+  if (lead) await vi.waitFor(() => expect(client.leading()).toBe(true));
   return { client, fetches, notes: client.store.collection("note") };
 }
 
@@ -117,4 +117,11 @@ it("rejects every asker when the batch fails, then retries it on the backoff", a
   await vi.waitFor(() => expect(notes.read({ id: id(2) }).loaded).toBe(true), { timeout: 3000 });
   expect(fetches).toHaveLength(2);
   expect(fetches[1]!.keys).toHaveLength(2);
+});
+
+it("fetches an ask made before the tab started syncing, once it does", async () => {
+  const { client, fetches } = await open({ lead: false });
+  expect(client.leading()).toBe(false);
+  await client.prefetch("note", { id: id(1) });
+  expect(fetches).toHaveLength(1);
 });
