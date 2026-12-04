@@ -319,7 +319,7 @@ export async function openSync({
 
   async function round() {
     // One failing scope must not hold up the others: each goes, then one failure is thrown,
-    // a 401 or 426 first, then any retryable one, so a 400 elsewhere can't suppress the backoff.
+    // a 426 first (the app says "update", not "sign in"), then a 401, then any retryable one, so a 400 elsewhere can't suppress the backoff.
     const failures: unknown[] = [];
     for (const scope of [...scopes]) {
       if (closed) return;
@@ -334,7 +334,10 @@ export async function openSync({
     const code = (e: unknown) => (e instanceof SyncError ? e.code : undefined);
     if (failures.length)
       throw (
-        failures.find(stops) ?? failures.find((e) => code(e) !== "invalid_request") ?? failures[0]
+        failures.find(isMismatch) ??
+        failures.find(stops) ??
+        failures.find((e) => code(e) !== "invalid_request") ??
+        failures[0]
       );
   }
 

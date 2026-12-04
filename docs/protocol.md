@@ -32,7 +32,7 @@ A server checks it before anything else, sign-in included. A request without the
 
 The client then stops syncing, as on a 401, and its sync status carries `protocolMismatch: { supported }` (`useSyncStatus` in the React and Vue bindings), so the app can tell a person to update. It makes no further requests until the app opens a new client. Only a 426 with the `protocol_mismatch` body stops it: a bare 426, as a proxy may send, is retried like a 500.
 
-Every adapter checks it ahead of its own routing, so no route can skip it. The Django adapter wraps each URL's view that its Ninja API gives the host, outside Ninja: Ninja's `auth=` runs before any parameter is read, but an operation's own `auth=` replaces the api's, so the check doesn't ride on it. A route added to the api later is checked too. The Laravel adapter's routes run it as middleware that its service provider puts ahead of the host's auth middleware.
+Every adapter checks it ahead of its own routing, so no route can skip it. The Django adapter wraps each URL's view that its Ninja API gives the host, outside Ninja: Ninja's `auth=` runs before any parameter is read, but an operation's own `auth=` replaces the api's, so the check doesn't ride on it. A route added to the api later is checked too. The host's own Django middleware still runs first: one that refuses a request without a session (a site-wide login requirement) answers before the 426, so exempt the tideline paths from it or the client sees its 401 or redirect instead. The Laravel adapter's routes run it as middleware that its service provider puts ahead of the host's auth middleware.
 
 ## Pull
 
