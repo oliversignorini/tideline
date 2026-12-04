@@ -14,6 +14,7 @@ const PACKAGES = [
   "packages/vue",
   "adapters/drizzle",
   "adapters/supabase",
+  "packages/cli",
 ];
 const ENTRIES = [
   "@tideline/protocol",
@@ -26,6 +27,7 @@ const ENTRIES = [
   "@tideline/drizzle",
   "@tideline/drizzle/schema",
   "@tideline/supabase",
+  "@tideline/cli",
 ];
 // Allowed in a tarball besides dist: npm always adds these.
 const ALWAYS = /^(package\.json|README(\.md)?|LICENSE(\.md)?)$/i;
@@ -70,7 +72,12 @@ for (const dir of PACKAGES) {
     .map((line) => line.replace(/^package\//, ""));
   check(files.length > 0, `${name}: empty tarball`);
   for (const path of files) {
-    check(path.startsWith("dist/") || ALWAYS.test(path), `${name}: ${path} is outside dist`);
+    // The CLI's templates are files it copies into apps, so they ship as they are.
+    const shipped = name === "@tideline/cli" && path.startsWith("templates/");
+    check(
+      path.startsWith("dist/") || ALWAYS.test(path) || shipped,
+      `${name}: ${path} is outside dist`,
+    );
     check(!TEST.test(path), `${name}: ships the test ${path}`);
   }
 }
@@ -153,6 +160,14 @@ const ours = run("npx tsc -p . --pretty false", app, true, true)
   .filter((line) => /^(smoke\.ts|.*node_modules[\\/]@tideline[\\/])/.test(line));
 check(ours.length === 0, `typecheck:\n  ${ours.join("\n  ")}`);
 run("node smoke.ts", app);
+// The CLI runs from the tarball and finds its templates there: a dry run on a Next + Drizzle app.
+writeFileSync(join(app, "drizzle.config.ts"), "export default { schema: './schema.ts' }\n");
+writeFileSync(join(app, "schema.ts"), "");
+const manifest = json(join(app, "package.json"));
+manifest.devDependencies.next = "16";
+writeFileSync(join(app, "package.json"), JSON.stringify(manifest));
+const plan = run("npx tideline init --dry-run", app, true);
+check(plan.includes("would write lib/tideline/server.ts"), `tideline init --dry-run:\n${plan}`);
 
 // 3. The Django wheel and sdist, then a fresh venv that installs the wheel and migrates.
 const django = join(repo, "adapters/django");

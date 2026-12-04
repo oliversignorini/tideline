@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -40,8 +47,7 @@ const SKIFF = {
 const KEEL = {
   "package.json": JSON.stringify({ private: true }),
   "pnpm-lock.yaml": "",
-  "apps/api/manage.py":
-    'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.dev")\n',
+  "apps/api/manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.dev")\n',
   "apps/api/pyproject.toml": '[project]\ndependencies = ["django~=6.1"]\n',
   "apps/api/uv.lock": "",
   "apps/api/config/__init__.py": "",
@@ -94,16 +100,16 @@ describe("init on a skiff-shaped app", () => {
         "lib/tideline/client.tsx",
       ]),
     );
-    expect(files["lib/db/schema.ts"]).toMatch(/^export const notes = 1\n[\s\S]*@tideline\/drizzle\/schema/);
+    expect(files["lib/db/schema.ts"]).toMatch(
+      /^export const notes = 1\n[\s\S]*@tideline\/drizzle\/schema/,
+    );
     // Each hook fails closed until filled.
     const hooks = files["lib/tideline/server.ts"]!;
     expect(hooks).toMatch(/authenticate[\s\S]*TODO[\s\S]*return null/);
     expect(hooks).toMatch(/canRead[\s\S]*TODO[\s\S]*false/);
     expect(hooks).toMatch(/canWrite[\s\S]*TODO[\s\S]*false/);
     expect(files["lib/tideline/client.tsx"]).toContain('"/api/tideline"');
-    expect(result.install).toEqual([
-      "pnpm add @tideline/drizzle @tideline/client @tideline/react",
-    ]);
+    expect(result.install).toEqual(["pnpm add @tideline/drizzle @tideline/client @tideline/react"]);
     expect(result.next).toHaveLength(3);
   });
 
