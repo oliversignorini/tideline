@@ -59,10 +59,11 @@ jobs:
           cache: pnpm
           registry-url: https://registry.npmjs.org
 
-      # Before anything is installed: only main, only the packages' own version,
-      # only with a changelog entry.
-      - name: 'Guard: on main, tag = version, changelog entry'
+      # Before anything is installed: only main, every package at one version (D18),
+      # the tag that version, and a changelog entry for it.
+      - name: 'Guard: on main, one version, tag = version, changelog entry'
         run: |
+          node scripts/release.ts check
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
             || { echo "::error::$GITHUB_SHA is not on main"; exit 1; }
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME
@@ -99,6 +100,18 @@ jobs:
       - name: 'Gate 5: conformance, Drizzle adapter'
         run: pnpm --filter @tideline/drizzle-demo exec vitest run src/conformance.test.ts
 
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0 # the version the gate was proven on; config.toml needs 3.x
+
+      # The suite skips itself unless `supabase status` gives the keys, so check them first.
+      - name: 'Gate 5: conformance, Supabase adapter'
+        run: |
+          supabase start --workdir adapters/supabase/demo
+          supabase status -o json --workdir adapters/supabase/demo | grep -q '"SERVICE_ROLE_KEY"' \
+            || { echo "::error::no local Supabase keys: the suite would skip"; exit 1; }
+          pnpm --filter @tideline/supabase-demo exec vitest run src/conformance.test.ts
+
       - name: 'Gate 6: demo browser test, all three backends'
         run: pnpm --filter @tideline/demo exec vitest run src/demo.test.ts
 
@@ -120,7 +133,10 @@ jobs:
         if: env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+        # A re-run after a later failure finds the release already made.
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 \
+            || gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
 
       # The registries can take a minute to serve a new version: five tries, a minute apart.
       - name: 'Verify: install the published versions and pack-check them'

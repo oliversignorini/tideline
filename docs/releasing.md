@@ -16,16 +16,16 @@ flowchart LR
 1. **Changesets.** Every PR into `beta` that changes a package carries a changeset (`pnpm changeset`, one line for the changelog). Until 1.0: a protocol-breaking change bumps the minor, anything else the patch.
 2. **The version PR.** On a branch from `beta`, run `pnpm changeset version`. It moves every package and `tideline-django` (`pyproject.toml`, `uv.lock`) to the new version and writes the entry into the root `CHANGELOG.md` under `## X.Y.Z`. PR it into `beta`; never edit a version by hand.
 3. **beta to main.** PR `beta` into `main` and merge it.
-4. **The tag.** On the merged `main` commit: `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag must be `v` plus the packages' version; the workflow refuses anything else, a commit not on `main`, and a version with no changelog entry.
+4. **The tag.** On the merged `main` commit: `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag must be `v` plus the packages' version; the workflow refuses anything else, a commit not on `main`, packages at different versions (`node scripts/release.ts check`), and a version with no changelog entry.
 5. **The approval.** The run waits on the `release` environment. Approve it in the run's page (Review deployments). It then runs, in order, stopping at the first failure:
    - install (`pnpm bootstrap`), build, `pnpm pack:check`, unit tests;
-   - the conformance suite against the reference server, the Django adapter (in-process and on Redis) and the Drizzle adapter;
+   - the conformance suite against the reference server, the Django adapter (in-process and on Redis), the Drizzle adapter and the Supabase adapter (its demo on a local stack, `supabase start`);
    - the demo browser test on all three backends;
    - `pnpm publish -r --access public` (every non-private package) and `uv build` + `uv publish` (`tideline-django`), both by OIDC trusted publishing, no stored tokens; npm provenance when the repo is public;
    - the GitHub release `vX.Y.Z`, its body the changelog entry;
    - `node scripts/pack-check.ts --registry X.Y.Z`: the same pack check, on the tarballs and wheel just published, fetched back from npm and PyPI into a scratch app.
 
-A failure after a partial publish: re-run the run, or dispatch it with `dry_run` off on the tag ref. Both publish steps skip what is already published (`uv publish --check-url`), so the rest goes out at the same version. If the published code itself is wrong, fix forward with a new patch version.
+A failure after a partial publish: re-run the run, or dispatch it with `dry_run` off on the tag ref. Both publish steps skip what is already published (`uv publish --check-url`) and the GitHub release step keeps a release that already exists, so the rest goes out at the same version. If the published code itself is wrong, fix forward with a new patch version.
 
 ## Dry run
 
