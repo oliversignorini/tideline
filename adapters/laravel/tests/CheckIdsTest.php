@@ -43,4 +43,9 @@ final class CheckIdsTest extends TestCase
             ->expectsOutputToContain("docs.uuid: 'doc-1'")
             ->assertExitCode(1);
     }
+
+    public function test_refuses_a_sample_that_reads_no_rows(): void
+    {
+        $this->artisan('tideline:check-ids', ['tables' => ['notes'], '--sample' => 'all'])->assertExitCode(1);
+    }
 }

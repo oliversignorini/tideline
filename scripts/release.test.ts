@@ -218,6 +218,12 @@ describe("splitTo", () => {
       splitTo(mono, "adapters/laravel", remote, "v0.2.1", false);
       expect(git(remote, "rev-list", "--count", "main")).toBe("2");
       expect(git(remote, "tag").split("\n")).toEqual(["v0.2.0", "v0.2.1"]);
+
+      // A dry run at a version already released (the package's version between releases) passes.
+      writeFileSync(join(mono, "adapters/laravel/src/Tideline.php"), "<?php // 3\n");
+      git(mono, "commit", "-q", "-am", "third");
+      splitTo(mono, "adapters/laravel", remote, "v0.2.1", true);
+      expect(git(remote, "rev-list", "--count", "main")).toBe("2");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
