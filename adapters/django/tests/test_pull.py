@@ -288,7 +288,9 @@ def test_another_protocol_version_is_426_before_anything_else(query: dict[str, A
     }
 
 
-@pytest.mark.parametrize(("method", "path"), [("get", "/tideline/stream"), ("post", "/tideline/push")])
+@pytest.mark.parametrize(
+    ("method", "path"), [("get", "/tideline/stream"), ("post", "/tideline/push")]
+)
 def test_another_protocol_version_is_426_on_every_route(method: str, path: str) -> None:
     response = getattr(Client(), method)(path, headers={"tideline-protocol": "2"})
 

@@ -55,11 +55,18 @@ export interface SyncStatus {
   online: boolean;
   /** Commands the server has not answered yet: queued or sent. */
   pending: number;
-  /** Why the last round failed; undefined once one succeeds. A SyncError with code
-   * `protocol_mismatch` means client and server speak different protocol versions: syncing has
-   * stopped until the app is updated (or the server is). */
+  /** Why the last round failed; undefined once one succeeds. */
   error: unknown;
+  /** Set when the server speaks none of this client's protocol versions: syncing has stopped
+   * until the app is updated (or the server is). `supported`: the versions the server speaks. */
+  protocolMismatch?: { supported: number[] };
 }
+
+/** The status `error` reads as: `protocolMismatch` when the server refused our protocol. */
+export const statusOf = (online: boolean, pending: number, error: unknown): SyncStatus =>
+  error instanceof SyncError && error.code === "protocol_mismatch"
+    ? { online, pending, error, protocolMismatch: { supported: error.supported ?? [] } }
+    : { online, pending, error };
 
 export interface Sync {
   /** Pushes, then pulls every scope until caught up. Offline it does nothing. Rejects with a
@@ -86,7 +93,6 @@ const BY_STATUS: Record<number, string> = {
   401: "unauthenticated",
   403: "scope_forbidden",
   413: "batch_too_large",
-  426: "protocol_mismatch",
 };
 
 /** Failures that stop syncing until the app opens a new loop: retrying asks the same again. */
@@ -200,8 +206,9 @@ export async function openSync({
     }
     if (res.ok) return (await res.json()) as T;
     const body = (await res.json().catch(() => undefined)) as ErrorResponse | undefined;
-    // The status decides; a proxy or a login page may answer without the error body. Any other
-    // failure is retried like a 500.
+    // The status decides; a proxy or a login page may answer without the error body. A 426 stops
+    // only with the protocol_mismatch body: a proxy may send a bare one. Any other failure is
+    // retried like a 500.
     const code = BY_STATUS[res.status] ?? body?.error?.code ?? "internal_error";
     throw new SyncError(res.status, code, body?.error?.message, body?.error?.supported);
   }
@@ -322,7 +329,7 @@ export async function openSync({
     const code = (e: unknown) => (e instanceof SyncError ? e.code : undefined);
     if (failures.length)
       throw (
-        failures.find((e) => STOPS.has(code(e)!)) ??
+        failures.find((e) => STOPS.has(code(e) ?? "")) ??
         failures.find((e) => code(e) !== "invalid_request") ??
         failures[0]
       );
@@ -337,11 +344,7 @@ export async function openSync({
   let closed = false;
 
   let lastError: unknown;
-  const status = () => ({
-    online: network.online(),
-    pending: sendable(outbox.all()).length,
-    error: lastError,
-  });
+  const status = () => statusOf(network.online(), sendable(outbox.all()).length, lastError);
   let current: SyncStatus = status();
   const listeners = new Set<() => void>();
   const report = () => {

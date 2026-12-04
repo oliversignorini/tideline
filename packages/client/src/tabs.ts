@@ -13,6 +13,7 @@ import {
   browserNetwork,
   openSync,
   retryDelay,
+  statusOf,
   SyncError,
   type Network,
   type Sync,
@@ -182,11 +183,8 @@ export async function openClient({
   // shortcut: a tab that opens after the leader's last failure hears of it only on the next
   // change; have the leader answer new tabs if a stale "no error" matters.
   let lastError: unknown;
-  const status = (): SyncStatus => ({
-    online: network.online(),
-    pending: sendable(queue.all()).length,
-    error: lastError,
-  });
+  const status = (): SyncStatus =>
+    statusOf(network.online(), sendable(queue.all()).length, lastError);
   let current = status();
   const statusListeners = new Set<() => void>();
   const report = () => {
