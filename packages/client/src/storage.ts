@@ -19,6 +19,14 @@ export interface Storage {
 
 const STORES: StoreName[] = ["rows", "meta", "outbox"];
 
+/** IndexedDB would keep it and SQLite's NOT NULL refuse it; both refuse it here, before
+ * anything is written. Delete the key instead. */
+export function refuseUndefined(ops: StorageOp[]) {
+  for (const op of ops)
+    if (op.type === "put" && op.value === undefined)
+      throw new TypeError(`can't store undefined at ${op.store}/${op.key}`);
+}
+
 const done = <T>(request: IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -40,6 +48,7 @@ export async function openIndexedDbStorage(name: string): Promise<Storage> {
     getAll: (store) => read(store, (s) => s.getAll()),
     async write(ops) {
       if (ops.length === 0) return; // a transaction over no stores throws
+      refuseUndefined(ops);
       const tx = db.transaction([...new Set(ops.map((op) => op.store))], "readwrite");
       const committed = new Promise<void>((resolve, reject) => {
         tx.oncomplete = () => resolve();
