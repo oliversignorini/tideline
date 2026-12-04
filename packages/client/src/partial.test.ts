@@ -395,3 +395,86 @@ describe("review round: resets, refused keys and the bound", () => {
     expect(evicted.map((r) => r.id)).toEqual([ids[0]]);
   });
 });
+
+describe("second review round: resets, refusals, mode changes and bounds", () => {
+  it("drops on-demand rows on an epoch reset: they read not loaded until fetched again", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: N1, title: "wanted" });
+    const c = await open({ server, collections: { note: collection({ mode: "on_demand" }) } });
+    const notes = c.store.collection("note");
+    notes.read({ id: N1 });
+    await vi.waitFor(() => expect(notes.read({ id: N1 }).loaded).toBe(true));
+
+    server.bumpEpoch("a");
+    await c.sync.sync();
+    expect(notes.read({ id: N1 }).loaded).toBe(false);
+    await vi.waitFor(() => expect(notes.read({ id: N1 }).loaded).toBe(true));
+    expect(c.requests.filter((r) => r.startsWith("POST /fetch"))).toHaveLength(2);
+  });
+
+  it("does not record a key as held when no scope answered it", async () => {
+    let readable = true;
+    const server = createDemoServer({ canRead: () => readable });
+    await elsewhere(server, "notes.create", { id: N1, title: "wanted" });
+    const c = await open({ server, collections: { note: collection({ mode: "on_demand" }) } });
+    await c.sync.sync();
+    readable = false;
+    const notes = c.store.collection("note");
+    notes.read({ id: N1 });
+    await c.sync.sync();
+    await c.sync.sync();
+    expect(notes.read({ id: N1 })).toEqual({ loaded: false, rows: [] });
+  });
+
+  it("drops rows held under the old mode when a kind's load mode changes", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: N1, title: "open" });
+    await elsewhere(server, "notes.create", { id: N2, title: "done", done: true });
+    const first = await open({ server, collections: { note: collection() } });
+    await first.sync.sync();
+    first.sync.close();
+
+    const again = await open({
+      server,
+      name: first.name,
+      collections: { note: collection({ mode: "windowed", windows: ["open"] }) },
+    });
+    await again.sync.sync();
+    const notes = again.store.collection("note");
+    await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
+    expect(titles(notes.read().rows)).toEqual(["open"]);
+  });
+
+  it("keeps a followed on-demand kind within its bound as pulled rows join a set", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: N1, title: "rope" });
+    const c = await open({
+      server,
+      collections: { note: collection({ mode: "on_demand", max: 1 }) },
+    });
+    const notes = c.store.collection("note");
+    const key = { field: "title", value: "rope" };
+    notes.read(key);
+    await vi.waitFor(() => expect(notes.read(key).loaded).toBe(true));
+    await elsewhere(server, "notes.create", { id: N2, title: "rope" });
+    await elsewhere(server, "notes.create", { id: N3, title: "rope" });
+    await c.sync.sync();
+    expect(notes.read().rows.length).toBeLessThanOrEqual(1);
+  });
+
+  it("reads a key a windowed kind does not hold as not loaded, not empty", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: N1, title: "open" });
+    await elsewhere(server, "notes.create", { id: N2, title: "done", done: true });
+    const c = await open({
+      server,
+      collections: { note: collection({ mode: "windowed", windows: ["open"] }) },
+    });
+    await c.sync.sync();
+    const notes = c.store.collection("note");
+    await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
+    expect(notes.read({ id: N1 }).loaded).toBe(true);
+    expect(notes.read({ id: N2 })).toEqual({ loaded: false, rows: [] });
+    expect(notes.read({ field: "title", value: "open" }).loaded).toBe(false);
+  });
+});
