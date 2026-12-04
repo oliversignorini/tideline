@@ -1,5 +1,24 @@
+import { execFileSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { foldChangelog, needsChangeset, setPythonVersion, versionProblems } from "./release.ts";
+import {
+  changedFiles,
+  foldChangelog,
+  needsChangeset,
+  setPythonVersion,
+  versionProblems,
+} from "./release.ts";
 
 const pyproject = `[project]\nname = "tideline-django"\nversion = "0.0.0"\n\n[tool.ruff]\ntarget-version = "py312"\n`;
 const lock = `[[package]]\nname = "django"\nversion = "6.1.3"\n\n[[package]]\nname = "tideline-django"\nversion = "0.0.0"\nsource = { editable = "." }\n`;
@@ -83,4 +102,77 @@ describe("needsChangeset", () => {
       ]),
     ).toBe(false);
   });
+});
+
+describe("changedFiles", () => {
+  it("counts both paths of a rename, so moving code out of a package still needs a changeset", () => {
+    const files = changedFiles("R100\tpackages/client/src/store.ts\tdocs/store.ts\n");
+    expect(files).toEqual(["packages/client/src/store.ts", "docs/store.ts"]);
+    expect(needsChangeset(files)).toBe(true);
+  });
+  it("counts a changeset only when this branch adds it", () => {
+    const diff = (status: string) =>
+      changedFiles(`M\tpackages/client/src/client.ts\n${status}\t.changeset/odd-fox.md\n`);
+    expect(needsChangeset(diff("A"))).toBe(false);
+    expect(needsChangeset(diff("M"))).toBe(true);
+    expect(needsChangeset(diff("D"))).toBe(true);
+  });
+});
+
+// The real command on a scratch copy of the repo's manifests: `pnpm changeset version`, then `check`.
+describe("pnpm changeset version", () => {
+  const repo = resolve(import.meta.dirname, "..");
+  const COPY =
+    /(^|\/)package\.json$|^(pnpm-workspace\.yaml|CHANGELOG\.md|\.changeset\/config\.json|scripts\/release\.ts|adapters\/django\/(pyproject\.toml|uv\.lock))$/;
+
+  it("moves every package and tideline-django to one version, and check catches a hand edit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tideline-release-"));
+    try {
+      const tracked = execFileSync("git", ["ls-files"], { cwd: repo, encoding: "utf8" });
+      for (const file of tracked.split("\n").filter((f) => COPY.test(f))) {
+        mkdirSync(dirname(join(dir, file)), { recursive: true });
+        copyFileSync(join(repo, file), join(dir, file));
+      }
+      symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"), "junction");
+      const run = (...args: string[]) =>
+        execFileSync(process.execPath, [join(dir, "scripts/release.ts"), ...args], {
+          cwd: dir,
+          encoding: "utf8",
+          stdio: "pipe",
+        });
+      const read = (path: string) => readFileSync(join(dir, path), "utf8");
+      const PACKAGES = ["protocol", "client", "react", "vue"]
+        .map((p) => `packages/${p}`)
+        .concat(["adapters/drizzle", "adapters/supabase"]);
+      const versions = () =>
+        PACKAGES.map((p) => (JSON.parse(read(`${p}/package.json`)) as { version: string }).version);
+      const [before] = versions();
+      writeFileSync(
+        join(dir, ".changeset/test-change.md"),
+        '---\n"@tideline/client": minor\n---\n\nA test change.\n',
+      );
+
+      run("changeset", "version");
+
+      const [next] = versions();
+      expect(next).not.toBe(before);
+      expect(versions()).toEqual(PACKAGES.map(() => next));
+      expect(read("adapters/django/pyproject.toml")).toContain(`version = "${next}"`);
+      expect(read("adapters/django/uv.lock")).toContain(`name = "tideline-django"`);
+      const changelog = read("CHANGELOG.md");
+      expect(changelog).toContain(`## ${next}\n\n### @tideline/client`);
+      expect(changelog).toContain("A test change.");
+      expect(existsSync(join(dir, "packages/client/CHANGELOG.md"))).toBe(false);
+      run("check"); // throws on a mismatch, uv.lock included
+
+      const react = "packages/react/package.json";
+      writeFileSync(
+        join(dir, react),
+        read(react).replace(`"version": "${next}"`, '"version": "9.9.9"'),
+      );
+      expect(() => run("check")).toThrow(/@tideline\/react is 9\.9\.9/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
