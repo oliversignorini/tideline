@@ -54,7 +54,7 @@ const namesDjango = (dir: string) =>
   );
 
 const drizzleConfig = (dir: string) =>
-  ["ts", "js", "mjs", "cjs", "mts"]
+  ["ts", "js", "mjs", "cjs", "mts", "cts"]
     .map((ext) => join(dir, `drizzle.config.${ext}`))
     .find(existsSync);
 
@@ -80,12 +80,13 @@ export function detect(root: string, stack?: Stack): Found {
     if (drizzleConfig(root) && nextDeps(root)) return { stack: "drizzle", api: ".", web: "." };
   }
   const wanted = {
-    django: "Django: manage.py and a pyproject.toml or requirements*.txt naming django",
-    drizzle: "Drizzle on Next: drizzle.config.* and next in package.json",
+    django:
+      "Django, here or in apps/*: manage.py and a pyproject.toml or requirements*.txt naming django",
+    drizzle: "Drizzle on Next, here: drizzle.config.* and next in package.json",
   };
   const looked = stack ? [wanted[stack]] : Object.values(wanted);
   throw new Error(
-    `No ${stack ?? "Django or Drizzle"} app in ${root} (or its apps/ folders). Looked for:\n` +
+    `No ${stack ?? "Django or Drizzle"} app in ${root}. Looked for:\n` +
       looked.map((l) => `  - ${l}`).join("\n"),
   );
 }
@@ -107,6 +108,9 @@ function djangoWrites(root: string, found: Found): Write[] {
     : join(api, ...parts) + ".py";
   const urlconf = /ROOT_URLCONF\s*=\s*["']([\w.]+)["']/.exec(read(settings))?.[1];
   if (!urlconf) throw new Error(`No ROOT_URLCONF in ${settings}`);
+  // The appended block extends INSTALLED_APPS, so it must be defined in the same file.
+  if (!/^INSTALLED_APPS\s*=/m.test(read(settings)))
+    throw new Error(`No INSTALLED_APPS in ${settings}: add tideline_django by hand`);
   const urls = join(api, ...urlconf.split(".")) + ".py";
   // The hooks sit beside the URLconf, in the project's own package.
   const hooksModule = [...urlconf.split(".").slice(0, -1), "tideline"].join(".");
@@ -134,7 +138,10 @@ function djangoWrites(root: string, found: Found): Write[] {
 function drizzleWrites(root: string, found: Found): Write[] {
   const config = read(drizzleConfig(root)!);
   const schema = /schema\s*:\s*["']([^"']+)["']/.exec(config)?.[1];
-  if (!schema) throw new Error("No schema path in drizzle.config (a single file, as skiff has)");
+  if (!schema || !existsSync(join(root, schema)) || !/\.[cm]?[jt]s$/.test(schema))
+    throw new Error(
+      `drizzle.config's schema must name one schema file, as skiff's does (found ${schema ?? "none"})`,
+    );
   return [
     {
       path: join(root, "lib/tideline/server.ts"),

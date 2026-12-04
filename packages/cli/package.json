@@ -18,7 +18,9 @@
   "exports": "./src/init.ts",
   "files": [
     "dist",
-    "templates"
+    "templates/django",
+    "templates/drizzle",
+    "templates/web"
   ],
   "publishConfig": {
     "bin": {
