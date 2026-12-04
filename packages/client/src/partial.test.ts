@@ -306,3 +306,92 @@ describe("an on-demand kind", () => {
     expect(titles(notes.read({ id: N1 }).rows)).toEqual(["renamed from afar"]);
   });
 });
+
+describe("review round: resets, refused keys and the bound", () => {
+  /** The demo server, paging pulls one entry at a time. */
+  const paged = (server: Server): Server => ({
+    ...server,
+    handle(req: Request) {
+      const url = new URL(req.url);
+      if (url.pathname === "/pull") url.searchParams.set("limit", "1");
+      return server.handle(new Request(url, req));
+    },
+  });
+
+  it("reports a kind not loaded while an epoch reset is still bootstrapping it", async () => {
+    const server = createDemoServer();
+    for (const id of [N1, N2, N3]) await elsewhere(server, "notes.create", { id, title: id });
+    let release!: () => void;
+    const until = new Promise<void>((r) => (release = r));
+    const c = await open({
+      server: paged(server),
+      collections: { note: collection() },
+      hold: { match: /since=1&epoch=e2/, until },
+    });
+    await c.sync.sync();
+    const notes = c.store.collection("note");
+    await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
+
+    server.bumpEpoch("a");
+    const syncing = c.sync.sync();
+    await vi.waitFor(() => expect(c.requests.at(-1)).toMatch(/since=1&epoch=e2/));
+    expect(notes.read().loaded).toBe(false); // one row of three is back: not the set
+    release();
+    await syncing;
+    expect(notes.read().loaded).toBe(true);
+    expect(notes.read().rows).toHaveLength(3);
+  });
+
+  it("drops only the key the server refuses, and fetches the rest of its batch", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: N1, title: "wanted" });
+    const c = await open({ server, collections: { note: collection({ mode: "on_demand" }) } });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const notes = c.store.collection("note");
+    notes.read({ id: "not-a-uuid" });
+    notes.read({ id: N1 });
+    await vi.waitFor(() => expect(notes.read({ id: N1 }).loaded).toBe(true));
+    expect(titles(notes.read({ id: N1 }).rows)).toEqual(["wanted"]);
+    expect(notes.read({ id: "not-a-uuid" }).loaded).toBe(false);
+  });
+
+  it("stops following a row a pending command's set pushed out of the bound", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: N1, title: "far away" });
+    const c = await open({
+      server,
+      collections: { note: collection({ mode: "on_demand", max: 1 }) },
+    });
+    const notes = c.store.collection("note");
+    notes.read({ id: N1 });
+    await vi.waitFor(() => expect(notes.read({ id: N1 }).loaded).toBe(true));
+    // A command makes N2: its row comes back with the pull and takes N1's place.
+    await c.commands.run("a", "notes.create", { id: N2, title: "mine" });
+    await c.sync.sync();
+    expect(notes.read().rows.map((r) => r.id)).toEqual([N2]);
+
+    await elsewhere(server, "notes.rename", { id: N1, title: "changed elsewhere" });
+    await c.sync.sync();
+    expect(notes.read().rows.map((r) => r.id)).toEqual([N2]);
+  });
+
+  it("bounds an on-demand kind without a max: 1000 rows", async () => {
+    const storage = await openIndexedDbStorage(freshName());
+    opened.push(storage);
+    const store = await openLocalStore({
+      storage,
+      schemaHash: "h1",
+      collections: { note: collection({ mode: "on_demand" }) },
+    });
+    const ids = Array.from({ length: 1001 }, () => crypto.randomUUID());
+    await store.write({ put: ids.map((id) => ({ kind: "note", id, version: 1, data: {} })) });
+    expect(
+      await store.addRecords(
+        "note",
+        ids.slice(0, 1000).map((id) => ({ id })),
+      ),
+    ).toEqual([]);
+    const evicted = await store.addRecords("note", [{ id: ids[1000]! }]);
+    expect(evicted.map((r) => r.id)).toEqual([ids[0]]);
+  });
+});
