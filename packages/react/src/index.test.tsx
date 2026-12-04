@@ -64,6 +64,7 @@ const setOnline = (value: boolean) => {
 const opened: { close(): void }[] = [];
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   for (const o of opened.splice(0)) o.close();
   online = true;
 });

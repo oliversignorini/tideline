@@ -140,6 +140,11 @@ it("rejects a prefetch the server refuses, and one an on-demand kind can never a
   const { client } = await open();
   await expect(client.prefetch("note", { id: "not-a-uuid" })).rejects.toThrow();
   await expect(client.prefetch("note")).rejects.toThrow(/key/);
+  // The same rejected promise each time, so a suspended render can tell it has settled.
+  expect(client.prefetch("note", { id: "not-a-uuid" })).toBe(
+    client.prefetch("note", { id: "not-a-uuid" }),
+  );
+  expect(client.prefetch("note")).toBe(client.prefetch("note"));
 });
 
 it("hands out one promise per set while it loads", async () => {
