@@ -4,6 +4,7 @@ namespace Tideline\Laravel;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use InvalidArgumentException;
 use LogicException;
 use Tideline\Laravel\Http\SyncController;
 
@@ -12,9 +13,9 @@ use Tideline\Laravel\Http\SyncController;
  *
  * - `Tideline::rows($kind, fn (string $scope, array $ids): iterable)`: the live rows of one
  *   kind among `$ids`, each `['id' => …, 'version' => …, 'data' => […]]`. An id it leaves out
- *   was deleted. Ids compare case-insensitively: `$ids` holds each id in lower and upper case,
- *   so `whereIn('id', $ids)` finds a row however the host stores it, and the id it returns
- *   may be in either case (stored ids mixing cases within one id are not found).
+ *   was deleted. `$ids` are lower-case UUIDs, as on the wire and in the change log; return each
+ *   row's id exactly so. A host keeping upper- or mixed-case ids gets an exception from
+ *   `recordChange` at write time instead of its live rows pulled as tombstones.
  * - `Tideline::command($name, fn ($user, string $scope, array $args): ?array)`: the command
  *   registry. `$args` is the JSON object as an array; objects nested in it stay `stdClass`.
  *   A handler writes through the host's services (each calling `recordChange`) and throws
@@ -45,6 +46,9 @@ final class Tideline
     private const BUMP_EPOCH = 'INSERT INTO tideline_sync_counters (scope, last_seq, epoch_bumps) VALUES (?, 0, 1) '
         .'ON CONFLICT (scope) DO UPDATE SET epoch_bumps = tideline_sync_counters.epoch_bumps + 1';
 
+    // protocol.schema.json's Uuid.
+    private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/';
+
     public static function rows(string $kind, callable $rows): void
     {
         self::$rows[$kind] = $rows;
@@ -67,6 +71,8 @@ final class Tideline
      * Number one change to `$kind`/`$id`, now at `$version` (a delete too: the row is gone, so
      * its tombstone takes the version from here), and return its `seq`. Call it last in the
      * writing service's `DB::transaction()`: it holds the scope's counter lock until that commits.
+     * `$id` must be a lower-case UUID, the form the wire carries: anything else throws
+     * `InvalidArgumentException` and logs nothing, so the rows hook always finds a logged id.
      */
     public static function recordChange(string $scope, string $kind, string $id, int $version): int
     {
@@ -74,9 +80,12 @@ final class Tideline
         if (DB::transactionLevel() === 0) {
             throw new LogicException("recordChange must run inside the writing service's transaction");
         }
+        if (preg_match(self::UUID, $id) !== 1) {
+            throw new InvalidArgumentException("recordChange needs a lower-case UUID, as the wire carries; got '$id'");
+        }
         $seq = (int) DB::selectOne(self::NEXT_SEQ, [$scope], false)->last_seq;
         DB::table('tideline_changes')->insert([
-            'scope' => $scope, 'seq' => $seq, 'kind' => $kind, 'object_id' => strtolower($id), 'version' => $version,
+            'scope' => $scope, 'seq' => $seq, 'kind' => $kind, 'object_id' => $id, 'version' => $version,
         ]);
 
         return $seq;
@@ -93,8 +102,7 @@ final class Tideline
     }
 
     /**
-     * @internal The live rows of `$kind` among `$ids`, keyed by lower-case id: the change log
-     * and the wire use lower case, the host may store either.
+     * @internal The live rows of `$kind` among `$ids`, keyed by id.
      *
      * @param  list<string>  $ids
      * @return array<string, array{id: string, version: int, data: mixed}>
@@ -104,10 +112,9 @@ final class Tideline
         if (! isset(self::$rows[$kind]) || $ids === []) {
             return [];
         }
-        $ids = array_map('strtolower', $ids);
         $live = [];
-        foreach ((self::$rows[$kind])($scope, array_values(array_unique([...$ids, ...array_map('strtoupper', $ids)]))) as $row) {
-            $live[strtolower((string) $row['id'])] = $row;
+        foreach ((self::$rows[$kind])($scope, $ids) as $row) {
+            $live[(string) $row['id']] = $row;
         }
 
         return $live;

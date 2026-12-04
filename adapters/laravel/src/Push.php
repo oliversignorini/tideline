@@ -128,7 +128,7 @@ final class Push
         $moved = false;
         $refs = [];
         foreach ($baseVersions as $ref) {
-            $version = $current[$ref['kind'].'/'.strtolower($ref['id'])] ?? null;
+            $version = $current[$ref['kind'].'/'.$ref['id']] ?? null;
             $moved = $moved || $version !== $ref['version'];
             if ($version !== null) {
                 $refs[] = ['kind' => $ref['kind'], 'id' => $ref['id'], 'version' => $version];

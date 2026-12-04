@@ -55,7 +55,7 @@ final class Pull
         // The rows this page names, by kind, in first-change order.
         $named = [];
         foreach ($entries as $entry) {
-            $named[$entry->kind][strtolower($entry->object_id)] = true;
+            $named[$entry->kind][$entry->object_id] = true;
         }
         $rows = [];
         $deleted = [];
