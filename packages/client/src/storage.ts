@@ -15,6 +15,9 @@ export interface Storage {
   /** Applies every op or none. */
   write(ops: StorageOp[]): Promise<void>;
   close(): void;
+  /** Only one process ever opens this database (the Expo SQLite driver), so openClient
+   * leads at once with no Web Locks. Left out, it needs Web Locks to pick one leader. */
+  oneProcess?: boolean;
 }
 
 const STORES: StoreName[] = ["rows", "meta", "outbox"];

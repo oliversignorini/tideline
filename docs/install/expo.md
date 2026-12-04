@@ -52,6 +52,6 @@ export async function openNotes(userId: string, token: string): Promise<Client> 
 
 ## What is different off the browser
 
-- **One client, no tabs.** React Native has no Web Locks or BroadcastChannel, so `openClient` leads at once and tells no other tab. Open one client per database in the app.
+- **One client, no tabs.** The SQLite driver says only one process opens its database, so `openClient` leads at once with no Web Locks and tells no other tab (React Native has neither). Open one client per database in the app. A browser page without Web Locks (not a secure context) refuses to open instead.
 - **Online state.** The default `network` reads `navigator.onLine`, which React Native doesn't set, so it always counts as online and a failed round just retries. Pass `network` (`{ online, subscribe }`) backed by `@react-native-community/netinfo` to sync the moment the phone comes back.
 - **Globals the client uses:** `crypto.getRandomValues` (command ids; add `react-native-get-random-values` at the app's entry if your runtime lacks it), `structuredClone` and `TextDecoder`. Check them on your Expo SDK before relying on it.

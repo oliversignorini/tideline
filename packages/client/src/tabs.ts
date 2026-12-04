@@ -55,7 +55,7 @@ interface Locks {
   request<T>(name: string, options: { signal?: AbortSignal }, run: () => Promise<T>): Promise<T>;
 }
 
-/** React Native has no Web Locks: one process, so a lock is a queue per name in memory. */
+/** For a one-process driver (React Native has no Web Locks): a lock is a queue per name in memory. */
 function memoryLocks(): Locks {
   const tails = new Map<string, Promise<unknown>>();
   return {
@@ -103,7 +103,13 @@ export async function openClient({
   network?: Network;
   storage?: Storage;
 }): Promise<Client> {
-  const locks: Locks = globalThis.navigator?.locks ?? memoryLocks();
+  // Never fall back on a missing navigator.locks alone: a browser hides it off a secure
+  // context, and tabs each leading on one IndexedDB overwrite each other's outbox.
+  const locks: Locks | undefined = given?.oneProcess ? memoryLocks() : globalThis.navigator?.locks;
+  if (!locks)
+    throw new Error(
+      "tideline needs Web Locks (navigator.locks) to pick one syncing tab, and this browser hides them: the page is not a secure context. Serve it over https or from localhost.",
+    );
   let leading = false;
   let closed = false;
   let toDisk = true;

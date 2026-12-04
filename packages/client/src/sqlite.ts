@@ -38,6 +38,7 @@ export async function openSqliteStorage(db: SqliteDatabase): Promise<Storage> {
   };
 
   return {
+    oneProcess: true,
     get: (store, key) =>
       serial(async () => {
         const row = await db.getFirstAsync<{ value: string }>(
