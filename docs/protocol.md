@@ -326,7 +326,7 @@ How the browser core holds a partial scope. Nothing here is on the wire, but eve
 - **Bootstrap in order.** Eager and windowed kinds carry a priority. A scope bootstraps its first priority group, from `since=0` until `has_more` is false, and that group reads as loaded while the next ones arrive in pulls of their own. A group joins the others once caught up.
 - **What is held in full.** The client records on disk each set it holds completely: a kind or a window once its group has caught up, an on-demand key once fetched in every scope it syncs. A read answered by a complete set sends no request; one that is not starts a fetch and reports "not loaded" until it lands. The record survives a reload and goes with a reset or a `403`.
 - **Its own rows.** A row of an on-demand kind that a pending command of this client shows is kept when the pull brings it, and recorded by its id, so a row the client made doesn't vanish once synced.
-- **Bounded.** An on-demand kind keeps at most a set number of rows: past it, the sets fetched longest ago are dropped, with every row no other set holds.
+- **Bounded.** An on-demand kind keeps at most a set number of rows (the browser core: `max`, 1000 unless the app names one): past it, the sets fetched longest ago are dropped, with every row no other set holds.
 - **Commands on rows not held** still go: an applier that throws because it read a row the client does not hold queues the command with no local effect, and the server decides.
 
 ## Conformance

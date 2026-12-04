@@ -10,7 +10,7 @@ import type { LocalStore } from "./store.ts";
 /**
  * How a client holds a kind (docs/protocol.md, "Partial pull" and "Loading"). Eager, the
  * default: every row. Windowed: the rows in the server's windows named here. On demand: only
- * what a read asked for by key, at most `max` rows. Eager and windowed kinds bootstrap in
+ * what a read asked for by key, at most `max` rows (default 1000). Eager and windowed kinds bootstrap in
  * `priority` order, lowest first.
  */
 export type Load =

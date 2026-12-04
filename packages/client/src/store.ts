@@ -80,6 +80,8 @@ const keyString = (key: Key) =>
 const matches = (key: Key, row: Row) =>
   "id" in key ? row.id === key.id : row.data[key.field] === key.value;
 const RECORDS = "records";
+/** The rows an on-demand kind keeps when its definition names no `max`. */
+const DEFAULT_MAX = 1000;
 
 /**
  * Opens the store. A schemaHash other than the stored one clears every row, cursor and
@@ -320,7 +322,7 @@ export async function openLocalStore({
         ...keys.map((key) => ({ kind, key, at })),
       ];
       const how = loadOf(kind);
-      const max = how.mode === "on_demand" ? how.max : undefined;
+      const max = how.mode === "on_demand" ? (how.max ?? DEFAULT_MAX) : undefined;
       let dropped: RowRef[] = [];
       if (max !== undefined) {
         await load(kind);

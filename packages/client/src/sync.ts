@@ -395,7 +395,8 @@ export async function openSync({
     const moved: Stream = {
       tokens: stream.tokens,
       seq: page.seq,
-      done: stream.done || !page.has_more,
+      // A reset bootstraps again: not caught up until its last page.
+      done: (!reset && stream.done) || !page.has_more,
     };
     const streams = reset
       ? // This stream goes on from here; every other part bootstraps again, and nothing on
@@ -411,16 +412,17 @@ export async function openSync({
     const wrote = store.write({ put: rows, delete: [...page.deleted, ...dropped] });
     const acked = settle((q) => acknowledge(q, scope, reset ? Infinity : lowest(next)));
     await Promise.all([wrote, acked, reset && store.clearRecords()]);
-    if (adopted.length)
-      await Promise.all(
-        [...new Set(adopted.map((r) => r.kind))].map((kind) =>
-          store.addRecords(
-            kind,
-            adopted.filter((r) => r.kind === kind).map(({ id }) => ({ id })),
-          ),
+    // A set adopted past the kind's bound pushes older rows out: they are no longer held.
+    const evicted = await Promise.all(
+      [...new Set(adopted.map((r) => r.kind))].map((kind) =>
+        store.addRecords(
+          kind,
+          adopted.filter((r) => r.kind === kind).map(({ id }) => ({ id })),
         ),
-      );
-    await saveCursor(scope, next);
+      ),
+    );
+    const gone = new Set(evicted.flat().map(rowKey));
+    await saveCursor(scope, { ...next, rows: next.rows.filter((r) => !gone.has(rowKey(r))) });
     updateComplete();
     if (!reset && page.has_more && page.seq <= stream.seq)
       throw new SyncError(200, "internal_error", "Pull said has_more but did not advance.");
@@ -467,15 +469,7 @@ export async function openSync({
       }
       try {
         for (let i = 0; i < asked.length; i += MAX_FETCH_KEYS) {
-          const keys = asked
-            .slice(i, i + MAX_FETCH_KEYS)
-            .map(([, { kind, key }]) => ({ kind, ...key }));
-          const fetchOnce = () =>
-            request<FetchResponse>("/fetch", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ scope, keys }),
-            });
+          const fetchOnce = () => fetchKeys(scope, asked.slice(i, i + MAX_FETCH_KEYS));
           let got = await fetchOnce();
           if (got.epoch !== cursors.get(scope)!.epoch) {
             // Our copy is out of date: the pull resets it, then the fetch goes again.
@@ -494,25 +488,15 @@ export async function openSync({
           await saveCursor(scope, { ...cursor, rows: [...held.values()] });
         }
       } catch (error) {
-        const code = error instanceof SyncError ? error.code : undefined;
-        // Keys the server won't answer (a field it doesn't let callers ask by) are dropped,
-        // so they can't hold up the others; their reads stay not loaded.
-        if (code === "invalid_request") {
-          console.error(error);
-          for (const [k] of asked) {
-            wanted.delete(k);
-            refused.add(k);
-          }
-          return;
-        }
-        if (code !== "scope_forbidden") throw error;
+        if (!(error instanceof SyncError && error.code === "scope_forbidden")) throw error;
         await forbid(scope);
       }
     }
-    for (const kind of new Set(asked.map(([, w]) => w.kind))) {
+    const answered = asked.filter(([k]) => !refused.has(k));
+    for (const kind of new Set(answered.map(([, w]) => w.kind))) {
       const evicted = await store.addRecords(
         kind,
-        asked.filter(([, w]) => w.kind === kind).map(([, w]) => w.key),
+        answered.filter(([, w]) => w.kind === kind).map(([, w]) => w.key),
       );
       if (!evicted.length) continue;
       const gone = new Set(evicted.map(rowKey));
@@ -523,6 +507,39 @@ export async function openSync({
         });
     }
     for (const [k] of asked) wanted.delete(k);
+  }
+
+  /**
+   * Fetches keys in one request. A 400 halves the batch until the key the server won't answer
+   * (a field it doesn't let callers ask by) is alone: that key is dropped and its read stays
+   * not loaded, the rest are fetched. Halves read at different epochs answer with none, so the
+   * caller pulls and asks again.
+   */
+  async function fetchKeys(
+    scope: Scope,
+    keys: [string, { kind: string; key: Key }][],
+  ): Promise<Pick<FetchResponse, "epoch" | "rows">> {
+    try {
+      return await request<FetchResponse>("/fetch", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope, keys: keys.map(([, { kind, key }]) => ({ kind, ...key })) }),
+      });
+    } catch (error) {
+      if (!(error instanceof SyncError && error.code === "invalid_request")) throw error;
+      if (keys.length === 1) {
+        console.error(error);
+        wanted.delete(keys[0]![0]);
+        refused.add(keys[0]![0]);
+        return { epoch: cursors.get(scope)!.epoch!, rows: [] };
+      }
+      const half = Math.ceil(keys.length / 2);
+      const [a, b] = [
+        await fetchKeys(scope, keys.slice(0, half)),
+        await fetchKeys(scope, keys.slice(half)),
+      ];
+      return { epoch: a.epoch === b.epoch ? a.epoch : "", rows: [...a.rows, ...b.rows] };
+    }
   }
 
   /** 403: the caller may no longer read the scope. Drop it, and say what did not sync. */
