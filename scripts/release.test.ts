@@ -17,6 +17,7 @@ import {
   foldChangelog,
   needsChangeset,
   setPythonVersion,
+  splitTo,
   versionProblems,
 } from "./release.ts";
 
@@ -83,6 +84,8 @@ describe("needsChangeset", () => {
     expect(needsChangeset(["packages/client/src/client.ts"])).toBe(true);
     expect(needsChangeset(["adapters/django/src/tideline_django/views.py"])).toBe(true);
     expect(needsChangeset(["adapters/drizzle/package.json"])).toBe(true);
+    expect(needsChangeset(["adapters/laravel/src/Tideline.php"])).toBe(true);
+    expect(needsChangeset(["adapters/laravel/composer.json"])).toBe(true);
   });
   it("is satisfied by a changeset in the same change", () => {
     expect(needsChangeset(["packages/client/src/client.ts", ".changeset/odd-fox.md"])).toBe(false);
@@ -96,6 +99,8 @@ describe("needsChangeset", () => {
         "adapters/django/tests/test_push.py",
         "adapters/django/demo/models.py",
         "adapters/drizzle/demo/src/demo.ts",
+        "adapters/laravel/tests/PushTest.php",
+        "adapters/laravel/demo/app/Notes.php",
         "demo/src/main.ts",
         "docs/protocol.md",
         "scripts/pack-check.ts",
@@ -143,7 +148,7 @@ describe("pnpm changeset version", () => {
       const read = (path: string) => readFileSync(join(dir, path), "utf8");
       const PACKAGES = ["protocol", "client", "react", "vue"]
         .map((p) => `packages/${p}`)
-        .concat(["adapters/drizzle", "adapters/supabase"]);
+        .concat(["adapters/drizzle", "adapters/supabase", "adapters/laravel"]);
       const versions = () =>
         PACKAGES.map((p) => (JSON.parse(read(`${p}/package.json`)) as { version: string }).version);
       const [before] = versions();
@@ -171,6 +176,48 @@ describe("pnpm changeset version", () => {
         read(react).replace(`"version": "${next}"`, '"version": "9.9.9"'),
       );
       expect(() => run("check")).toThrow(/@tideline\/react is 9\.9\.9/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+// Packagist reads a git repo: the release pushes adapters/laravel, alone at the root, to a split repo.
+describe("splitTo", () => {
+  it("pushes the prefix's history to the remote's main and tags it; a dry run pushes nothing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tideline-split-"));
+    try {
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+      const mono = join(dir, "mono");
+      const remote = join(dir, "split.git");
+      mkdirSync(join(mono, "adapters/laravel/src"), { recursive: true });
+      git(dir, "init", "-q", "--bare", remote);
+      git(mono, "init", "-q");
+      git(mono, "config", "user.email", "test@example.com");
+      git(mono, "config", "user.name", "test");
+      writeFileSync(join(mono, "README.md"), "mono\n");
+      writeFileSync(join(mono, "adapters/laravel/composer.json"), "{}\n");
+      writeFileSync(join(mono, "adapters/laravel/src/Tideline.php"), "<?php\n");
+      git(mono, "add", ".");
+      git(mono, "commit", "-q", "-m", "first");
+
+      splitTo(mono, "adapters/laravel", remote, "v0.2.0", true);
+      expect(git(remote, "tag")).toBe("");
+
+      splitTo(mono, "adapters/laravel", remote, "v0.2.0", false);
+      expect(git(remote, "ls-tree", "-r", "--name-only", "v0.2.0").split("\n")).toEqual([
+        "composer.json",
+        "src/Tideline.php",
+      ]);
+      expect(git(remote, "rev-parse", "main")).toBe(git(remote, "rev-parse", "v0.2.0^{commit}"));
+
+      // The next release fast-forwards the split's main.
+      writeFileSync(join(mono, "adapters/laravel/src/Tideline.php"), "<?php // 2\n");
+      git(mono, "commit", "-q", "-am", "second");
+      splitTo(mono, "adapters/laravel", remote, "v0.2.1", false);
+      expect(git(remote, "rev-list", "--count", "main")).toBe("2");
+      expect(git(remote, "tag").split("\n")).toEqual(["v0.2.0", "v0.2.1"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
