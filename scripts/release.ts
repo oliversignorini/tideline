@@ -74,6 +74,18 @@ export function needsChangeset(files: string[]) {
   return files.some((f) => roots.some((r) => f.startsWith(r)) && !EXEMPT.test(f));
 }
 
+// `git diff --name-status` lines. A rename or copy touches both paths; a changeset counts only
+// when this branch adds it.
+export function changedFiles(nameStatus: string) {
+  return nameStatus
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      const [status, ...paths] = line.split("\t");
+      return paths.filter((p) => status === "A" || !p.startsWith(".changeset/"));
+    });
+}
+
 function sync() {
   const version = manifest(PACKAGES[0]).version;
   const python = setPythonVersion(
@@ -119,15 +131,11 @@ if (command === "changeset") {
     process.exit(1);
   }
 } else if (command === "needs-changeset") {
-  // A changeset this branch deletes does not count.
-  const files = execFileSync("git", ["diff", "--name-status", `${args[0]}...HEAD`], {
+  const diff = execFileSync("git", ["diff", "--name-status", `${args[0]}...HEAD`], {
     cwd: repo,
     encoding: "utf8",
-  })
-    .split("\n")
-    .filter((line) => line && !/^D\t\.changeset\//.test(line))
-    .map((line) => line.split("\t").at(-1)!);
-  if (needsChangeset(files)) {
+  });
+  if (needsChangeset(changedFiles(diff))) {
     console.error("This branch changes a package but adds no changeset: run `pnpm changeset`.");
     process.exit(1);
   }
