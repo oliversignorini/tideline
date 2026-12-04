@@ -5,7 +5,12 @@ import { readFileSync } from "node:fs";
 
 import { afterAll, expect, it } from "vitest";
 
-import { PARTIAL_CHECKS, VISIBILITY_CHECKS, runConformance } from "@tideline/protocol/conformance";
+import {
+  COMPACTION_CHECKS,
+  PARTIAL_CHECKS,
+  VISIBILITY_CHECKS,
+  runConformance,
+} from "@tideline/protocol/conformance";
 
 import { localSupabase, seed } from "./seed.ts";
 import { serveNextDemo } from "./serve.ts";
@@ -25,9 +30,9 @@ it.skipIf(!supabase)("passes the full conformance suite", { timeout: 480_000 }, 
   const users = await seed(supabase!);
   demo = await serveNextDemo(supabase!);
   // Per-row visibility (#48) is not in this adapter yet: #90 drops this skip.
-  // Partial sync (#50) neither: #101 drops its skip.
+  // Partial sync (#50) neither: #101 drops its skip. Nor the compacted log (#52): #126.
   const results = await runConformance(demo.url, {
-    skip: [...VISIBILITY_CHECKS, ...PARTIAL_CHECKS],
+    skip: [...VISIBILITY_CHECKS, ...PARTIAL_CHECKS, ...COMPACTION_CHECKS],
     authA: users.ann,
     authB: users.bob,
     authReader: users.cat,

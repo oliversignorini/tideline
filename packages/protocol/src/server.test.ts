@@ -878,11 +878,17 @@ describe("compaction", () => {
     expect(await pages("bob", "b", 1)).toEqual([[hid], [live]]);
     for (const since of [1, 4])
       expect(await pull("cat", { scope: "b", since, epoch: "e1" })).toMatchObject({ reset: true });
-    // At or past the last pruned entry, nothing was missed.
+    // At or past the last pruned entry, nothing was missed: it gets only what it lacks, though
+    // the prune moved every kept entry past it.
     expect(await pull("cat", { scope: "b", since: 5, epoch: "e1" })).toMatchObject({
       reset: false,
-      seq: 6,
+      seq: 8,
       rows: [{ id: live }],
+    });
+    expect(await pull("bob", { scope: "b", since: 6, epoch: "e1" })).toMatchObject({
+      seq: 8,
+      rows: [],
+      deleted: [],
     });
   });
 
@@ -890,7 +896,11 @@ describe("compaction", () => {
     const id = await create("a");
     const [receipt] = await push("ann", "a", [cmd("notes.delete", { id })]);
     server.pruneTombstones("a");
-    expect(await pull("ann", { scope: "a" })).toMatchObject({ seq: 2, has_more: false, deleted: [] });
+    expect(await pull("ann", { scope: "a" })).toMatchObject({
+      seq: 2,
+      has_more: false,
+      deleted: [],
+    });
     // A client at the delete's receipt reaches it, so it can drop the accepted command.
     expect(receipt).toMatchObject({ seq: 2 });
     expect(await pull("ann", { scope: "a", since: 2, epoch: "e1" })).toMatchObject({

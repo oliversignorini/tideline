@@ -5,12 +5,7 @@ import { runConformance, type CheckResult } from "./conformance.ts";
 import { createDemoServer } from "./demo.ts";
 import { MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_COMMANDS } from "./index.ts";
 import type { PullResponse } from "./index.ts";
-import type {
-  LogEntry,
-  ReferenceServer,
-  ReferenceServerOptions,
-  ScopeSnapshot,
-} from "./server.ts";
+import type { LogEntry, ReferenceServer, ReferenceServerOptions, ScopeSnapshot } from "./server.ts";
 
 const BASE = "http://demo";
 
@@ -144,14 +139,14 @@ describe("conformance", () => {
       "leaving a window",
       "on-demand fetch",
       "unasked kind",
+      "compacted bootstrap",
+      "delete while behind",
+      "tombstone horizon",
       "batch too large",
       "invalid input",
       "protocol version",
       "unknown command",
       "limit cap",
-      "compacted bootstrap",
-      "delete while behind",
-      "tombstone horizon",
       "stream poke",
     ]);
   });
@@ -626,15 +621,14 @@ describe("conformance", () => {
           const url = new URL(req.url);
           const since = Number(url.searchParams.get("since") ?? 0);
           if (!url.searchParams.has("windows") || !since || res.status !== 200) return res;
-          // The rows the log named up to `since`: what a client could have held before it.
-          const early = new URL(url);
-          for (const k of ["since", "epoch", "windows", "kinds"]) early.searchParams.delete(k);
-          early.searchParams.set("limit", String(since));
-          const before = (await (await s.handle(new Request(early, req))).json()) as {
-            rows: { id: string }[];
-            deleted: { id: string }[];
-          };
-          const ids = new Set([...before.rows, ...before.deleted].map((r) => r.id));
+          // The rows first logged at or before `since`: what a client could have held before it.
+          const scope = url.searchParams.get("scope")!;
+          const ids = new Set(
+            s
+              .snapshot(scope)
+              .log.filter((e) => e.born <= since)
+              .map((e) => e.id),
+          );
           const body = await res.json();
           body.deleted = body.deleted.filter((r: { id: string }) => ids.has(r.id));
           return Response.json(body);

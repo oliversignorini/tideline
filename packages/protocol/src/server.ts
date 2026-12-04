@@ -81,6 +81,13 @@ export interface ReferenceServerOptions {
 /** What `snapshot` captures and `restore` puts back: one scope's rows, change log, receipts and epoch. */
 export interface ScopeSnapshot {
   epoch: string;
+  /** The scope's position: the last seq handed out. */
+  seq: number;
+  /** The highest seq pruned (`pruneTombstones`): a client behind it resets. */
+  horizon: number;
+  /** The scope's seq when the last prune renumbered the log: cursors at or below it predate it. */
+  renumbered: number;
+  /** In seq order, one entry per row, plus one per row and user for visibility entries. */
   log: LogEntry[];
   rows: Map<string, StoredRow>;
   /** By command id. Kept with the rows, so a restore forgets the commands it undoes. */
@@ -89,6 +96,11 @@ export interface ScopeSnapshot {
 
 /** A change log entry. `for`: a visibility entry, named to that user's pulls alone. */
 export interface LogEntry extends RowRef {
+  seq: number;
+  /** The seq the row was first logged at: whether a client could hold it (D19). */
+  born: number;
+  /** Renumbered by the last prune: the seq it had, which a client at or past already holds. */
+  prev?: number;
   for?: string;
 }
 
@@ -105,10 +117,15 @@ export interface ReferenceServer {
   bumpEpoch(scope: Scope): void;
   /** The host changed whether `user` may see these rows (a grant): logs a visibility entry for each. */
   visibilityChanged(scope: Scope, user: string, rows: { kind: string; id: string }[]): void;
+  /**
+   * The host's retention job: drops every tombstone and visibility entry logged so far, and moves
+   * the rest past the scope's seq. A client whose `since` is below the last one dropped resets.
+   */
+  pruneTombstones(scope: Scope): void;
   snapshot(scope: Scope): ScopeSnapshot;
   /**
    * Put a scope back as it was, under a new epoch, as protocol.md says a restore must.
-   * `keepEpoch` keeps the snapshot's epoch, only to test the `since` past last `seq` reset.
+   * `keepEpoch` keeps the snapshot's epoch, for tests only (the `since` past last `seq` reset).
    */
   restore(scope: Scope, snapshot: ScopeSnapshot, options?: { keepEpoch?: boolean }): void;
   listen(port: number): Promise<{ url: string; close(): Promise<void> }>;
@@ -249,13 +266,21 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     if (!s)
       scopes.set(
         scope,
-        (s = { epoch: nextEpoch(scope), log: [], rows: new Map(), receipts: new Map() }),
+        (s = {
+          epoch: nextEpoch(scope),
+          seq: 0,
+          horizon: 0,
+          renumbered: 0,
+          log: [],
+          rows: new Map(),
+          receipts: new Map(),
+        }),
       );
     return s;
   };
   const position = (scope: Scope): StreamEvent => {
     const s = state(scope);
-    return { scope, seq: s.log.length, epoch: s.epoch };
+    return { scope, seq: s.seq, epoch: s.epoch };
   };
   const moved = (scope: Scope) => {
     for (const stream of streams) {
@@ -271,15 +296,17 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
 
   function pull(user: string, q: PullQuery): PullResponse {
     const s = state(q.scope);
-    const last = s.log.length;
-    const reset = (q.since ?? 0) > 0 && (q.epoch !== s.epoch || q.since! > last);
-    const since = reset ? 0 : (q.since ?? 0);
-    const page = s.log.slice(since, since + (q.limit ?? 500));
-    const seq = since + page.length;
+    const asked = q.since ?? 0;
+    const reset = asked > 0 && (q.epoch !== s.epoch || asked > s.seq || asked < s.horizon);
+    const since = reset ? 0 : asked;
+    const start = s.log.findIndex((e) => e.seq > since);
+    const after = start < 0 ? [] : s.log.slice(start);
+    const page = after.slice(0, q.limit ?? 500);
+    const has_more = after.length > page.length;
+    // Nothing left past the page: the caller has seen the scope to its position.
+    const seq = has_more ? page.at(-1)!.seq : s.seq;
     // Each row the page names, and whether a visibility entry names it to this caller.
     const named = new Map<string, boolean>();
-    // Rows the caller could have held: those logged at or before `since`. Nothing on a bootstrap.
-    const before = new Set(s.log.slice(0, since).map((e) => key(e.kind, e.id)));
     // A partial pull: kinds held whole, and each windowed kind's windows.
     const partial = q.kinds !== undefined || q.windows !== undefined;
     const whole = new Set(q.kinds);
@@ -288,16 +315,19 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       const [kind, name] = w.split(".") as [string, string];
       windowed.set(kind, [...(windowed.get(kind) ?? []), name]);
     }
-    const asked = (kind: string) => !partial || whole.has(kind) || windowed.has(kind);
+    const wanted = (kind: string) => !partial || whole.has(kind) || windowed.has(kind);
     const inPart = (row: Row) =>
       !partial ||
       whole.has(row.kind) ||
       (windowed.get(row.kind) ?? []).some((name) => options.windows![row.kind]![name]!(user, row));
     for (const e of page) {
       if (e.for !== undefined && e.for !== user) continue;
-      if (!asked(e.kind)) continue;
+      // Renumbered by a prune, unchanged since: a cursor from before it, at or past `prev`, has it.
+      if (e.prev !== undefined && since <= s.renumbered && since >= e.prev) continue;
+      if (!wanted(e.kind)) continue;
       const k = key(e.kind, e.id);
-      named.set(k, named.get(k) || (e.for === user && before.has(k)));
+      // The caller could hold the row only if it was logged at or before `since`.
+      named.set(k, named.get(k) || (e.for === user && e.born <= since));
     }
     const rows: PullResponse["rows"] = [];
     const deleted: PullResponse["deleted"] = [];
@@ -314,7 +344,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       // A row this caller can't see is only ever a tombstone when they could have held it.
       else if (visible || addressed) deleted.push({ kind, id, version });
     }
-    return { scope: q.scope, seq, epoch: s.epoch, has_more: seq < last, reset, rows, deleted };
+    return { scope: q.scope, seq, epoch: s.epoch, has_more, reset, rows, deleted };
   }
 
   /** A window the pull names that the host does not offer. */
@@ -345,7 +375,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
         for (const row of s.rows.values())
           if (row.kind === k.kind && row.data?.[k.field] === k.value) take(row);
     }
-    return { scope, seq: s.log.length, epoch: s.epoch, rows: [...found.values()] };
+    return { scope, seq: s.seq, epoch: s.epoch, rows: [...found.values()] };
   }
 
   function execute(user: string, scope: Scope, c: Command): Receipt {
@@ -374,7 +404,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     }
 
     const writes = new Map<string, StoredRow>();
-    const revealed: LogEntry[] = [];
+    const revealed: { kind: string; id: string; for: string }[] = [];
     const guard = (kind: string, id: string) => {
       if (unseen(key(kind, id))) throw UNSEEN;
     };
@@ -403,7 +433,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
         });
       },
       visibilityChanged(forUser, kind, id) {
-        revealed.push({ kind, id, version: 0, for: forUser });
+        revealed.push({ kind, id, for: forUser });
       },
     };
     let result: Record<string, unknown> | void;
@@ -419,17 +449,30 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       // A row deleted in the same transaction that created it never existed.
       if (!row.data && !s.rows.get(k)?.data) continue;
       s.rows.set(k, row);
-      s.log.push({ kind: row.kind, id: row.id, version: row.version });
+      log(s, row);
     }
     logVisibility(s, revealed);
-    return { id: c.id, status: "accepted", seq: s.log.length, ...(result && { result }) };
+    return { id: c.id, status: "accepted", seq: s.seq, ...(result && { result }) };
+  }
+
+  /**
+   * Logs a change at the next seq in place of the row's last entry (D24), so the log holds each
+   * row once; a visibility entry replaces only the same row's for the same user.
+   */
+  function log(s: ScopeSnapshot, row: StoredRow, forUser?: string) {
+    const ofRow = (e: LogEntry) => e.kind === row.kind && e.id === row.id;
+    const born = s.log.find(ofRow)?.born ?? s.seq + 1;
+    const last = s.log.findIndex((e) => ofRow(e) && e.for === forUser);
+    if (last >= 0) s.log.splice(last, 1);
+    const { kind, id, version } = row;
+    s.log.push({ kind, id, version, seq: ++s.seq, born, ...(forUser && { for: forUser }) });
   }
 
   /** Visibility entries, at each row's current version; none for a row that never existed. */
-  function logVisibility(s: ScopeSnapshot, entries: LogEntry[]) {
+  function logVisibility(s: ScopeSnapshot, entries: { kind: string; id: string; for: string }[]) {
     for (const e of entries) {
       const row = s.rows.get(key(e.kind, e.id));
-      if (row) s.log.push({ kind: row.kind, id: row.id, version: row.version, for: e.for });
+      if (row) log(s, row, e.for);
     }
   }
 
@@ -442,12 +485,12 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     // Not stored: nothing ran, so the same command may run once the caller can write.
     if (!writable) return { id: c.id, status: "rejected", code: "permission_denied" };
     const s = state(scope);
-    const last = s.log.length;
+    const last = s.seq;
     const receipt = execute(user, scope, c);
     // Stored with the commit, before anyone is told: a command that committed always replays.
     // An unseen row's denial is not: nothing ran, so it may run once the caller can see the row.
     if (!unstored.has(receipt)) s.receipts.set(c.id, receipt);
-    if (s.log.length > last) moved(scope);
+    if (s.seq > last) moved(scope);
     return receipt;
   }
 
@@ -546,12 +589,22 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     },
     visibilityChanged(scope, user, rows) {
       const s = state(scope);
-      const last = s.log.length;
+      const last = s.seq;
       logVisibility(
         s,
-        rows.map(({ kind, id }) => ({ kind, id, version: 0, for: user })),
+        rows.map(({ kind, id }) => ({ kind, id, for: user })),
       );
-      if (s.log.length > last) moved(scope);
+      if (s.seq > last) moved(scope);
+    },
+    pruneTombstones(scope) {
+      const s = state(scope);
+      const removal = (e: LogEntry) => e.for !== undefined || !s.rows.get(key(e.kind, e.id))!.data;
+      for (const e of s.log) if (removal(e)) s.horizon = Math.max(s.horizon, e.seq);
+      // Every kept entry moves past every cursor handed out so far: a bootstrap's cursor then never
+      // sits below the horizon, where it would look like an old client's and reset forever.
+      s.renumbered = s.seq;
+      s.log = s.log.filter((e) => !removal(e)).map((e) => ({ ...e, prev: e.seq, seq: ++s.seq }));
+      if (s.seq > s.renumbered) moved(scope);
     },
     snapshot: (scope) => structuredClone(state(scope)),
     restore(scope, snapshot, { keepEpoch = false } = {}) {
