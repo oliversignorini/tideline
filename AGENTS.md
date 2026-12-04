@@ -12,6 +12,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - Copy into an app: `pnpm vendor <dest> <protocol|client|react|vue|drizzle|supabase|django>...` (`docs/install/`); a vendored `react` or `vue` copy resolves the framework from the host app's `node_modules`, so put it inside the app
 - Changeset: `pnpm changeset` (one line for the changelog). Every PR into `beta` that changes a package needs one; docs-only and test-only changes don't (`.github/workflows/changeset.yml`). Release: `pnpm changeset version` moves every package and `tideline-django` to one version and writes `CHANGELOG.md`; `pnpm lint` fails on a hand-edited mismatch. Until 1.0: protocol-breaking bumps the minor, else the patch (`.changeset/README.md`).
 - CI runs the `checks:` block in `orca.yaml`.
+- Release: a `v*` tag on `main` runs `.github/workflows/release.yml` (gate, publish, install back); dry run by `workflow_dispatch`. `docs/releasing.md`
 
 ## Layout
 
