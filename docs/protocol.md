@@ -16,7 +16,7 @@ All bodies are JSON (`snake_case` keys). All three routes sit under one base URL
 
 ## Versions
 
-The protocol has a version: an integer, starting at 1, separate from the package versions. It changes only when the wire format or a rule on this page does. The client sends it on every pull, push and stream as the header `tideline-protocol: 1`. One constant per language is its only source: `PROTOCOL_VERSION` and `PROTOCOL_HEADER` in `@tideline/protocol` and in `tideline_django`. A host serving the client from another origin must allow `tideline-protocol` in `Access-Control-Allow-Headers`, or every preflight fails.
+The protocol has a version: an integer, starting at 1, separate from the package versions. It changes only when the wire format or a rule on this page does. The client sends it on every pull, push and stream as the header `tideline-protocol: 1`. One constant per language is its only source: `PROTOCOL_VERSION` and `PROTOCOL_HEADER` in `@tideline/protocol` and in `tideline_django`, and `Tideline::PROTOCOL_VERSION` in the Laravel adapter. A host serving the client from another origin must allow `tideline-protocol` in `Access-Control-Allow-Headers`, or every preflight fails.
 
 A server checks it before anything else, sign-in included. A request without the header is read as version 1, so clients from before the header still sync; once a version 2 exists, a server that speaks only 2 refuses them. A version the server doesn't speak gets `426 protocol_mismatch`, with the versions it does speak, and nothing runs:
 
@@ -32,7 +32,7 @@ A server checks it before anything else, sign-in included. A request without the
 
 The client then stops syncing, as on a 401, and its sync status carries `protocolMismatch: { supported }` (`useSyncStatus` in the React and Vue bindings), so the app can tell a person to update. It makes no further requests until the app opens a new client. Only a 426 with the `protocol_mismatch` body stops it: a bare 426, as a proxy may send, is retried like a 500.
 
-Every adapter checks it ahead of its own routing, so no route can skip it. The Django adapter wraps each URL's view that its Ninja API gives the host, outside Ninja: Ninja's `auth=` runs before any parameter is read, but an operation's own `auth=` replaces the api's, so the check doesn't ride on it. A route added to the api later is checked too.
+Every adapter checks it ahead of its own routing, so no route can skip it. The Django adapter wraps each URL's view that its Ninja API gives the host, outside Ninja: Ninja's `auth=` runs before any parameter is read, but an operation's own `auth=` replaces the api's, so the check doesn't ride on it. A route added to the api later is checked too. The Laravel adapter's routes run it as middleware that its service provider puts ahead of the host's auth middleware.
 
 ## Pull
 

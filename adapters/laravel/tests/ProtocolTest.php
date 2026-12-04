@@ -2,7 +2,6 @@
 
 namespace Tideline\Laravel\Tests;
 
-use Illuminate\Support\Facades\Route;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tideline\Laravel\Tideline;
 
@@ -31,7 +30,7 @@ final class ProtocolTest extends TestCase
     #[DataProvider('routes')]
     public function test_another_protocol_version_is_426_before_sign_in(string $method, string $path): void
     {
-        $response = $this->{$method.'Json'}($path, [], ['tideline-protocol' => (string) (Tideline::PROTOCOL_VERSION + 1)]);
+        $response = $this->json(strtoupper($method), $path, [], ['tideline-protocol' => (string) (Tideline::PROTOCOL_VERSION + 1)]);
 
         $response->assertStatus(426)->assertExactJson(['error' => [
             'code' => 'protocol_mismatch',
