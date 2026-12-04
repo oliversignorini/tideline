@@ -102,13 +102,12 @@ jobs:
       - name: 'Gate 6: demo browser test, all three backends'
         run: pnpm --filter @tideline/demo exec vitest run src/demo.test.ts
 
-      # npm >= 11.5.1 does the OIDC token exchange; provenance needs a public repo.
+      # pnpm publishes itself (no npm underneath) and does the OIDC exchange; provenance needs a public repo.
       - name: 'Publish: npm'
-        env:
-          NPM_CONFIG_PROVENANCE: ${{ !github.event.repository.private }}
-        run: |
-          npm install -g npm@latest
-          pnpm publish -r --access public --no-git-checks ${{ env.DRY_RUN == 'true' && '--dry-run' || '' }}
+        run: >-
+          pnpm publish -r --access public --no-git-checks
+          ${{ !github.event.repository.private && '--provenance' || '' }}
+          ${{ env.DRY_RUN == 'true' && '--dry-run' || '' }}
 
       - name: 'Publish: PyPI'
         working-directory: adapters/django
@@ -123,12 +122,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
 
-      # The registries can take a minute to serve a new version: retry for five.
+      # The registries can take a minute to serve a new version: five tries, a minute apart.
       - name: 'Verify: install the published versions and pack-check them'
         if: env.DRY_RUN != 'true'
         run: |
           for try in 1 2 3 4 5; do
             node scripts/pack-check.ts --registry "${TAG#v}" && exit 0
-            echo "::warning::try $try failed; retrying in 60 s"; sleep 60
+            [ "$try" = 5 ] || { echo "::warning::try $try failed; retrying in 60 s"; sleep 60; }
           done
           exit 1

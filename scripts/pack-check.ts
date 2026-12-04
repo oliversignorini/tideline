@@ -173,7 +173,8 @@ if (published) {
 } else run(`uv build --out-dir ${q(py)}`, django);
 const wheel = readdirSync(py).find((f) => f.endsWith(".whl"));
 const sdist = readdirSync(py).find((f) => f.endsWith(".tar.gz"));
-if (!wheel || !sdist) throw new Error("uv build made no wheel or no sdist");
+if (!wheel || !sdist)
+  throw new Error(`${published ? "PyPI" : "uv build"} gave no wheel or no sdist`);
 const venv = join(scratch, "venv");
 run(`uv venv --no-project ${q(venv)}`, scratch);
 const python = join(venv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
