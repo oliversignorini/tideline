@@ -69,15 +69,17 @@ function candidates(root: string): string[] {
 export function detect(root: string, stack?: Stack): Found {
   const dirs = candidates(root);
   const rel = (dir: string) => posix(relative(root, dir));
+  // --stack skips the checks that tell the stacks apart: any manage.py, or the root as it is.
   if (stack === undefined || stack === "django") {
-    const api = dirs.find(namesDjango);
+    const api = dirs.find(stack ? (d) => existsSync(join(d, "manage.py")) : namesDjango);
     if (api) {
       const web = dirs.find((d) => d !== api && nextDeps(d));
       return { stack: "django", api: rel(api), web: web ? rel(web) : null };
     }
   }
   if (stack === undefined || stack === "drizzle") {
-    if (drizzleConfig(root) && nextDeps(root)) return { stack: "drizzle", api: ".", web: "." };
+    if (stack || (drizzleConfig(root) && nextDeps(root)))
+      return { stack: "drizzle", api: ".", web: "." };
   }
   const wanted = {
     django:
@@ -136,7 +138,9 @@ function djangoWrites(root: string, found: Found): Write[] {
 }
 
 function drizzleWrites(root: string, found: Found): Write[] {
-  const config = read(drizzleConfig(root)!);
+  const file = drizzleConfig(root);
+  if (!file) throw new Error(`No drizzle.config.* in ${root}`);
+  const config = read(file);
   const schema = /schema\s*:\s*["']([^"']+)["']/.exec(config)?.[1];
   if (!schema || !existsSync(join(root, schema)) || !/\.[cm]?[jt]s$/.test(schema))
     throw new Error(
@@ -180,19 +184,21 @@ function jsAdd(root: string, dir: string): string {
 
 function commands(root: string, found: Found): Pick<Result, "install" | "next"> {
   const inDir = (dir: string, cmd: string) => (dir === "." ? cmd : `cd ${dir} && ${cmd}`);
-  if (found.stack === "drizzle")
+  if (found.stack === "drizzle") {
+    const add = jsAdd(root, root);
+    const pm = add.split(" ")[0];
     return {
-      install: [`${jsAdd(root, root)} @tideline/drizzle @tideline/client @tideline/react`],
+      install: [`${add} @tideline/drizzle @tideline/client @tideline/react`],
       next: [
         "Fill the three hooks in lib/tideline/server.ts: authenticate, canRead, canWrite.",
-        "Make the migration for tideline's tables and apply it: pnpm db:generate && pnpm db:migrate.",
+        `Make the migration for tideline's tables and apply it: ${pm} run db:generate && ${pm} run db:migrate.`,
         "Wrap a page in <TidelineSync> (lib/tideline/client.tsx) and swap the example collection and command for your own.",
       ],
     };
+  }
   const api = join(root, found.api);
-  const py = existsSync(join(api, "uv.lock"))
-    ? "uv add tideline-django"
-    : "pip install tideline-django";
+  const uv = existsSync(join(api, "uv.lock"));
+  const py = uv ? "uv add tideline-django" : "pip install tideline-django";
   return {
     install: [
       inDir(found.api, py),
@@ -207,7 +213,7 @@ function commands(root: string, found: Found): Pick<Result, "install" | "next"> 
     ],
     next: [
       "Fill the three hooks in the tideline.py init wrote: user, can_read, can_write.",
-      "Create tideline's tables: python manage.py migrate.",
+      `Create tideline's tables: ${inDir(found.api, `${uv ? "uv run " : ""}python manage.py migrate`)}.`,
       found.web === null
         ? "Point a browser client (@tideline/client) at the mount, and swap the example kind and command for your own."
         : "Wrap a page in <TidelineSync> (lib/tideline/client.tsx) and swap the example kind and command for your own.",
