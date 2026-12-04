@@ -20,7 +20,7 @@ import {
 import type { Collections, Commands } from "./commands.ts";
 import { acknowledge, applyReceipts, markSent, reject, sendable, type Outbox } from "./outbox.ts";
 import type { Storage } from "./storage.ts";
-import type { Key, LocalStore } from "./store.ts";
+import { keyString, type Key, type LocalStore } from "./store.ts";
 
 export interface Network {
   online(): boolean;
@@ -197,6 +197,8 @@ export async function openSync({
   network = browserNetwork,
   live = true,
   collections,
+  batchMs = 50,
+  onFetchFailed,
 }: {
   /** The base URL the adapter's three routes sit under. */
   url: string;
@@ -213,6 +215,11 @@ export async function openSync({
   live?: boolean;
   /** How each kind loads (docs/protocol.md, "Partial pull"). Without it, the whole scope. */
   collections?: Collections;
+  /** How long reads of sets the device lacks are collected into one fetch. Default 50 ms. */
+  batchMs?: number;
+  /** Told which asks a fetch failed and why: a 400 refuses them for good, else the round
+   * fails and they go again on the backoff. */
+  onFetchFailed?: (asks: { kind: string; key: Key }[], error: unknown) => void;
 }): Promise<Sync> {
   const base = url.replace(/\/$/, "");
   const scopes = new Set(scopeList);
@@ -509,6 +516,19 @@ export async function openSync({
   async function fetchWanted() {
     const asked = [...wanted];
     if (!asked.length) return;
+    try {
+      await fetchAsked(asked);
+    } catch (error) {
+      // Still wanted, so the next round asks again; the refused ones are already told.
+      onFetchFailed?.(
+        asked.filter(([k]) => wanted.has(k)).map(([, w]) => w),
+        error,
+      );
+      throw error;
+    }
+  }
+
+  async function fetchAsked(asked: [string, { kind: string; key: Key }][]) {
     // A key is held in full only once some scope the client still reads has answered it.
     let answeredAny = false;
     for (const scope of [...scopes]) {
@@ -591,6 +611,7 @@ export async function openSync({
         console.error(error);
         wanted.delete(keys[0]![0]);
         refused.add(keys[0]![0]);
+        onFetchFailed?.([keys[0]![1]], error);
         return { epoch: cursors.get(scope)!.epoch!, rows: [] };
       }
       const half = Math.ceil(keys.length / 2);
@@ -784,11 +805,16 @@ export async function openSync({
       await running?.catch(() => {});
       if (!running && !timer) await sync();
     })().catch(() => {});
+  let fetchTimer: ReturnType<typeof setTimeout> | undefined;
   const unsubscribeMissing = store.onMissing((kind, key) => {
-    const k = `${kind} ${JSON.stringify(key)}`;
+    const k = `${kind} ${keyString(key)}`;
     if (wanted.has(k) || refused.has(k) || !onDemand.has(kind)) return;
     wanted.set(k, { kind, key });
-    kick();
+    // Asks within the window go in one fetch (Linear's batch loader waits 50 ms).
+    fetchTimer ??= setTimeout(() => {
+      fetchTimer = undefined;
+      kick();
+    }, batchMs);
   });
 
   const unsubscribe = network.subscribe(() => {
@@ -823,6 +849,7 @@ export async function openSync({
       closed = true;
       clearTimeout(timer);
       clearTimeout(pushTimer);
+      clearTimeout(fetchTimer);
       stopListening();
       unsubscribe();
       unsubscribeOutbox();
