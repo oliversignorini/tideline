@@ -16,6 +16,7 @@ import {
   parsePullQuery,
   parsePush,
   parseStreamQuery,
+  protocolMismatch,
 } from "@tideline/protocol/server";
 
 export { CommandError };
@@ -346,8 +347,10 @@ export function createTideline<User>(options: TidelineOptions<User>) {
     });
   }
 
-  /** Signs the caller in, or the 401 to send. */
+  /** Signs the caller in, or the 426 or 401 to send. */
   async function signIn(req: Request): Promise<{ user: User } | Response> {
+    const mismatch = protocolMismatch(req);
+    if (mismatch) return mismatch;
     const user = await options.authenticate(req);
     return user == null ? fail(401, "unauthenticated", "Sign in first.") : { user };
   }

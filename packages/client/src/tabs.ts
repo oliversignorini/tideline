@@ -46,7 +46,10 @@ type Message =
   | { type: "outbox"; queue: readonly OutboxEntry[] }
   | { type: "ran"; ids: string[]; error?: string }
   | { type: "leader" }
-  | { type: "error"; error?: { message: string; status?: number; code?: string } }
+  | {
+      type: "error";
+      error?: { message: string; status?: number; code?: string; supported?: number[] };
+    }
   // follower → leader
   | { type: "run"; entries: OutboxEntry[] }
   | { type: "sync" };
@@ -303,7 +306,12 @@ export async function openClient({
             next === undefined
               ? undefined
               : next instanceof SyncError
-                ? { message: next.message, status: next.status, code: next.code }
+                ? {
+                    message: next.message,
+                    status: next.status,
+                    code: next.code,
+                    supported: next.supported,
+                  }
                 : { message: String(next) },
         });
       };
@@ -367,5 +375,15 @@ export async function openClient({
 }
 
 /** An error as the leader sent it. */
-const revive = ({ message, status, code }: { message: string; status?: number; code?: string }) =>
-  code === undefined ? new Error(message) : new SyncError(status ?? 0, code, message);
+const revive = ({
+  message,
+  status,
+  code,
+  supported,
+}: {
+  message: string;
+  status?: number;
+  code?: string;
+  supported?: number[];
+}) =>
+  code === undefined ? new Error(message) : new SyncError(status ?? 0, code, message, supported);

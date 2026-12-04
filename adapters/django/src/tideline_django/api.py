@@ -28,7 +28,7 @@ from ninja.errors import ValidationError
 from pydantic import ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticError
 
-from tideline_django import selectors, services
+from tideline_django import PROTOCOL_VERSION, selectors, services
 from tideline_django.stream import events
 
 api = NinjaAPI(urls_namespace="tideline", docs_url=None)
@@ -37,14 +37,14 @@ api = NinjaAPI(urls_namespace="tideline", docs_url=None)
 class ProtocolError(Exception):
     """A request that fails as a whole (docs/protocol.md, "Errors")."""
 
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(self, status: int, code: str, message: str, **extra: Any) -> None:
         super().__init__(message)
-        self.status, self.code, self.message = status, code, message
+        self.status, self.code, self.message, self.extra = status, code, message, extra
 
 
 @api.exception_handler(ProtocolError)
 def _protocol_error(request: HttpRequest, exc: ProtocolError) -> HttpResponse:
-    body = {"error": {"code": exc.code, "message": exc.message}}
+    body = {"error": {"code": exc.code, "message": exc.message, **exc.extra}}
     return api.create_response(request, body, status=exc.status)
 
 
@@ -68,7 +68,15 @@ def _may_read(user: Any, scope: str) -> None:
 
 
 def _user(request: HttpRequest) -> Any:
-    """The caller, as the host's ``USER`` hook names them."""
+    """The caller, as the host's ``USER`` hook names them, once the protocol version matches
+    (a request without the header is read as version 1)."""
+    if request.headers.get("tideline-protocol", "1") != str(PROTOCOL_VERSION):
+        raise ProtocolError(
+            426,
+            "protocol_mismatch",
+            f"This server speaks tideline protocol {PROTOCOL_VERSION}: update the app.",
+            supported=[PROTOCOL_VERSION],
+        )
     hooks = settings.TIDELINE
     user = import_string(hooks["USER"])(request) if "USER" in hooks else _signed_in(request)
     if user is None:

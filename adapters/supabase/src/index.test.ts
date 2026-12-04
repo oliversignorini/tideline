@@ -404,6 +404,16 @@ describe("pull", () => {
     expect(other.status).toBe(404);
   });
 
+  it("answers 426 protocol_mismatch to another protocol version, and reads none as 1", async () => {
+    const headers = { authorization: "Bearer ann", "tideline-protocol": "2" };
+    const res = await tideline.GET(
+      new Request("http://app/api/tideline/pull?scope=a", { headers }),
+    );
+    expect(res.status).toBe(426);
+    expect((await res.json()).error).toMatchObject({ code: "protocol_mismatch", supported: [1] });
+    expect((await get("scope=a")).status).toBe(200);
+  });
+
   it("answers 500 when tideline's own call fails", async () => {
     fault = { name: "tideline_pull", error: { code: "08006", message: "connection lost" } };
     expect(await error(await get("scope=a"))).toEqual([500, "internal_error"]);

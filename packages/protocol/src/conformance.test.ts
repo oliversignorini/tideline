@@ -98,7 +98,7 @@ describe("conformance", () => {
     expect(failed(results)).toEqual([]);
     expect(results.map((r) => r.name)).not.toContain("revoked row");
     expect(results.map((r) => r.name)).not.toContain("granted row");
-    expect(results).toHaveLength(15);
+    expect(results).toHaveLength(16);
     await expect(runConformance(BASE, { fetch, skip: ["revoked rows"] })).rejects.toThrow(
       "no such checks to skip: revoked rows",
     );
