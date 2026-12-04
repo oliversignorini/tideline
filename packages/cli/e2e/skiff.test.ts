@@ -51,10 +51,14 @@ describe.skipIf(Boolean(skip))("tideline init on skiff", { timeout: 15 * 60_000 
     };
     writeFileSync(join(app, "package.json"), JSON.stringify(manifest, null, 2));
     // pnpm 10 and later read these settings from pnpm-workspace.yaml (skiff has none); JSON is YAML.
-    writeFileSync(join(app, "pnpm-workspace.yaml"), JSON.stringify(manifest.pnpm, null, 2));
+    // Skiff pins pnpm 9, which refuses a workspace file without `packages`, hence `.` and `-w`.
+    writeFileSync(
+      join(app, "pnpm-workspace.yaml"),
+      JSON.stringify({ packages: ["."], ...manifest.pnpm }, null, 2),
+    );
     // No build scripts: pnpm 11 and later refuse the unapproved ones (esbuild's, which it doesn't need).
     run(
-      `pnpm add --ignore-scripts ${["@tideline/drizzle", "@tideline/client", "@tideline/react"].map((n) => `"${n}@file:${packs[n]}"`).join(" ")}`,
+      `pnpm add -w --ignore-scripts ${["@tideline/drizzle", "@tideline/client", "@tideline/react"].map((n) => `"${n}@file:${packs[n]}"`).join(" ")}`,
       app,
     );
 
