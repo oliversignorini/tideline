@@ -14,6 +14,26 @@ All bodies are JSON (`snake_case` keys). All three routes sit under one base URL
 - **Epoch.** An opaque, non-empty string per scope. It changes when the scope's data is replaced (a restore, a reseed), or when a host changes who may see what and cannot name the rows it touched. A client holding an old epoch starts that scope again. A new epoch may restart `seq`, so `seq` values are only ever compared within one epoch.
 - **Command.** A named write. The client never sends row patches: it sends `{id, name, args, base_versions}` and the server runs its own service function for `name`. The client runs a local applier for the same name so the result shows at once.
 
+## Versions
+
+The protocol has a version: an integer, starting at 1, separate from the package versions. It changes only when the wire format or a rule on this page does. The client sends it on every pull, push and stream as the header `tideline-protocol: 1`. One constant per language is its only source: `PROTOCOL_VERSION` and `PROTOCOL_HEADER` in `@tideline/protocol` and in `tideline_django`, and `Tideline::PROTOCOL_VERSION` in the Laravel adapter. A host serving the client from another origin must allow `tideline-protocol` in `Access-Control-Allow-Headers`, or every preflight fails.
+
+A server checks it before anything else, sign-in included. A request without the header is read as version 1, so clients from before the header still sync; once a version 2 exists, a server that speaks only 2 refuses them. A version the server doesn't speak gets `426 protocol_mismatch`, with the versions it does speak, and nothing runs:
+
+```json ErrorResponse
+{
+  "error": {
+    "code": "protocol_mismatch",
+    "message": "This server speaks tideline protocol 1: update the app.",
+    "supported": [1]
+  }
+}
+```
+
+The client then stops syncing, as on a 401, and its sync status carries `protocolMismatch: { supported }` (`useSyncStatus` in the React and Vue bindings), so the app can tell a person to update. It makes no further requests until the app opens a new client. Only a 426 with the `protocol_mismatch` body stops it: a bare 426, as a proxy may send, is retried like a 500.
+
+Every adapter checks it ahead of its own routing, so no route can skip it. The Django adapter wraps each URL's view that its Ninja API gives the host, outside Ninja: Ninja's `auth=` runs before any parameter is read, but an operation's own `auth=` replaces the api's, so the check doesn't ride on it. A route added to the api later is checked too. The host's own Django middleware still runs first: one that refuses a request without a session (a site-wide login requirement) answers before the 426, so exempt the tideline paths from it or the client sees its 401 or redirect instead. The Laravel adapter's routes run it as middleware that its service provider puts ahead of the host's auth middleware.
+
 ## Pull
 
 `GET {base}/pull?scope=org_7f3a&since=41&epoch=e1&limit=500`. The query, as parsed:
@@ -178,7 +198,7 @@ It does not guarantee that a command is atomic across its requests:
 
 The client pulls that scope when `seq` is past its own or `epoch` is not its own. An event says only that: every entry moves `seq` for every reader of the scope, whichever rows they may see, so a position tells a caller nothing about rows they may not see beyond "pull". Events can be coalesced or dropped: a later event says everything an earlier one did. The server sends a comment line (`: ping`) at least every 30 seconds.
 
-When the stream is down, the client polls each scope (pull every 30 seconds) and retries the stream with backoff. Any error opening the stream, a 401 included, counts as down: the next pull's 401 is what stops syncing.
+When the stream is down, the client polls each scope (pull every 30 seconds) and retries the stream with backoff. Any error opening the stream, a 401 or 426 included, counts as down: the next pull's 401 or 426 is what stops syncing.
 
 ## Errors
 
@@ -188,13 +208,14 @@ A request that fails as a whole gets a non-2xx status and this body:
 { "error": { "code": "scope_forbidden", "message": "You can't read this scope." } }
 ```
 
-| Status | `code`            | Client does                                                                     |
-| ------ | ----------------- | ------------------------------------------------------------------------------- |
-| 400    | `invalid_request` | Reports a client bug; the push's commands become `rejected`, the rest go on.    |
-| 401    | `unauthenticated` | Stops syncing until the host app signs in again.                                |
-| 403    | `scope_forbidden` | Drops the scope's local copy; its pending commands become `rejected`.           |
-| 413    | `batch_too_large` | Sends smaller batches; a lone command becomes `rejected` (`command_too_large`). |
-| 500    | `internal_error`  | Retries with backoff.                                                           |
+| Status | `code`              | Client does                                                                     |
+| ------ | ------------------- | ------------------------------------------------------------------------------- |
+| 400    | `invalid_request`   | Reports a client bug; the push's commands become `rejected`, the rest go on.    |
+| 401    | `unauthenticated`   | Stops syncing until the host app signs in again.                                |
+| 403    | `scope_forbidden`   | Drops the scope's local copy; its pending commands become `rejected`.           |
+| 413    | `batch_too_large`   | Sends smaller batches; a lone command becomes `rejected` (`command_too_large`). |
+| 426    | `protocol_mismatch` | Stops syncing; the status names the versions the server speaks (Versions).      |
+| 500    | `internal_error`    | Retries with backoff.                                                           |
 
 A network failure, or a 5xx without this body, is retried with backoff like a 500. A failed push leaves its commands `sent`; they go again, and replays answer any that already ran.
 
@@ -235,7 +256,7 @@ stateDiagram-v2
 
 ## Conformance
 
-`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, batch too large (`413 batch_too_large` for a push over 200 commands and for one over 1 MiB), invalid input (`400 invalid_request` for a malformed pull query, push body and stream query), unknown command (a command name the app doesn't have is `rejected` with `unknown_command`, and the rest of its push still runs), filtered pull (a private note reaches neither the other writer nor the reader, not even as a tombstone), revoked row (a hidden note reaches the other writer and the reader as a tombstone, with no reset, while its owner keeps it), granted row (a private note shown later reaches them), unseen row write (the other writer's commands on a private note, with or without base versions, are `rejected` `permission_denied` with no `result`, and write nothing), limit cap (a pull asking for more than 2000 entries gets at most 2000), stream poke (one event per scope on a two-scope stream). With `TIDELINE_SEVERAL_REQUESTS=1` (`severalRequests` for `runConformance`), for an adapter whose commands may write in several requests ("Commands over several requests", above), it also checks those guarantees: own writes (a command whose second write meets a base row its first moved is accepted), moved base (a command whose base row moved is `conflicted` and writes nothing) and stopped after a write (a command rejected after its first write never makes its second, and a resend replays its receipt and runs nothing). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
+`pnpm conformance <base-url>` drives an adapter's demo app over these three routes and exits non-zero if any rule fails: ordering, `since`, tombstones, replayed command ids, version conflicts, epoch reset, scope isolation, write permission, batch too large (`413 batch_too_large` for a push over 200 commands and for one over 1 MiB), invalid input (`400 invalid_request` for a malformed pull query, push body and stream query), protocol version (a request without `tideline-protocol` is read as version 1; one with a version the server doesn't speak gets `426 protocol_mismatch` listing the server's version on pull, push and stream, and the refused push runs nothing), unknown command (a command name the app doesn't have is `rejected` with `unknown_command`, and the rest of its push still runs), filtered pull (a private note reaches neither the other writer nor the reader, not even as a tombstone), revoked row (a hidden note reaches the other writer and the reader as a tombstone, with no reset, while its owner keeps it), granted row (a private note shown later reaches them), unseen row write (the other writer's commands on a private note, with or without base versions, are `rejected` `permission_denied` with no `result`, and write nothing), limit cap (a pull asking for more than 2000 entries gets at most 2000), stream poke (one event per scope on a two-scope stream). With `TIDELINE_SEVERAL_REQUESTS=1` (`severalRequests` for `runConformance`), for an adapter whose commands may write in several requests ("Commands over several requests", above), it also checks those guarantees: own writes (a command whose second write meets a base row its first moved is accepted), moved base (a command whose base row moved is `conflicted` and writes nothing) and stopped after a write (a command rejected after its first write never makes its second, and a resend replays its receipt and runs nothing). `pnpm reference-server [port]` (default 4100) starts the reference server's demo to point it at. The demo app provides:
 
 - **Four users**, as `authorization` header values: `TIDELINE_AUTH_A` (default `Bearer ann`), `TIDELINE_AUTH_A2` (default `Bearer dan`), `TIDELINE_AUTH_B` (default `Bearer bob`) and `TIDELINE_AUTH_READER` (default `Bearer cat`). Users A and A2 read and write scope `TIDELINE_SCOPE_A` (default `a`) and not scope B; user B reads and writes `TIDELINE_SCOPE_B` (default `b`) and not scope A; the reader reads both and writes neither.
 - **A `note` kind** with five commands, none with base-version rules of its own: `notes.create {id, title, private?}` writes `{title}` and returns `{id}`, and with `private: true` writes `{title, private_to: <caller>}`; `notes.rename {id, title}` sets the title and keeps the rest, or rejects `not_found`; `notes.delete {id}` deletes it; `notes.hide {id}` makes it private to the caller, with a visibility entry for every other reader of the scope (the demo knows its few users; a real host names only those who lose the row); `notes.show {id}` drops `private_to`; `notes.rename_pair {ids: [id, id], title, stop?}` renames the two notes one write (one request) each, rejects `not_found` at a missing one, and with `stop: true` rejects `stopped` after the first (only for the several-request checks). `notes.create` with `private: true` over an existing note rejects `already_exists`. User A2, `private`, `notes.hide` and `notes.show` are only needed for the four visibility checks, which an adapter without per-row visibility skips (below). A note with `private_to` is visible only to that user; every other note to every reader of the scope.

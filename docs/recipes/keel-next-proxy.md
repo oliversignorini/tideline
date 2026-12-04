@@ -53,7 +53,7 @@ export function isStreamPath(path: string): boolean {
 }
 ```
 
-and call `isStreamPath` from the route handler where it calls `isJobStreamPath`. Nothing else changes: `proxyRequest` already pipes the upstream body through unbuffered, passes the query string (the stream's repeated `scope=`), forwards cookies, and aborts the upstream fetch when the browser goes away (`signal: request.signal`). The route handler already runs on the Node runtime with `dynamic = "force-dynamic"`, which streaming needs.
+and call `isStreamPath` from the route handler where it calls `isJobStreamPath`. Nothing else changes: `proxyRequest` already pipes the upstream body through unbuffered, passes the query string (the stream's repeated `scope=`), forwards cookies, and aborts the upstream fetch when the browser goes away (`signal: request.signal`). It must also forward the client's `tideline-protocol` request header (docs/protocol.md, "Versions"): if `proxyRequest` copies only some request headers, add that one. Without it every request reads as version 1, which works today but hides a mismatch once a version 2 exists. The route handler already runs on the Node runtime with `dynamic = "force-dynamic"`, which streaming needs.
 
 The client then opens on a same-origin base URL: `/api/v1/tideline`.
 

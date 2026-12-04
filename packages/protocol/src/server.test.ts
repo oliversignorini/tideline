@@ -243,6 +243,15 @@ describe("pull", () => {
     await expectError(await call(null, "/pull?scope=a"), 401, "unauthenticated");
     await expectError(await call("bob", "/pull?scope=a"), 403, "scope_forbidden");
   });
+
+  it("answers 426 to another protocol version before routing, so no route skips it", async () => {
+    const headers = { "tideline-protocol": "2" };
+    for (const req of [
+      new Request("http://test/nope", { headers }),
+      new Request("http://test/pull?scope=a", { method: "DELETE", headers }),
+    ])
+      await expectError(await server.handle(req), 426, "protocol_mismatch");
+  });
 });
 
 describe("epoch and reset", () => {

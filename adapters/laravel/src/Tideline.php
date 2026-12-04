@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use InvalidArgumentException;
 use LogicException;
+use Tideline\Laravel\Http\ProtocolVersion;
 use Tideline\Laravel\Http\SyncController;
 
 /**
@@ -28,6 +29,9 @@ use Tideline\Laravel\Http\SyncController;
  */
 final class Tideline
 {
+    /** The wire protocol's version (docs/protocol.md, "Versions"), apart from the package version. */
+    public const PROTOCOL_VERSION = 1;
+
     /** @var array<string, callable> */
     private static array $rows = [];
 
@@ -62,9 +66,11 @@ final class Tideline
     /** The three routes, under the prefix and middleware the host wraps them in. */
     public static function routes(): void
     {
-        Route::get('pull', [SyncController::class, 'pull']);
-        Route::post('push', [SyncController::class, 'push']);
-        Route::get('stream', [SyncController::class, 'stream']);
+        Route::middleware(ProtocolVersion::class)->group(function (): void {
+            Route::get('pull', [SyncController::class, 'pull']);
+            Route::post('push', [SyncController::class, 'push']);
+            Route::get('stream', [SyncController::class, 'stream']);
+        });
     }
 
     /**

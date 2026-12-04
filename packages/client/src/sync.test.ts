@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 
-import type { Row } from "@tideline/protocol";
+import { PROTOCOL_HEADER, type Row } from "@tideline/protocol";
 import { createDemoServer } from "@tideline/protocol/demo";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -89,13 +89,23 @@ type FakeStream = ReturnType<typeof fakeStream>;
 const seqFrame = (scope: string, seq: number, epoch: string) =>
   `event: seq\ndata: ${JSON.stringify({ scope, seq, epoch })}\n\n`;
 
-/** The server as `fetch`, failing like a dropped connection while the network is off. */
-function wire(server: Server, net: ReturnType<typeof fakeNetwork>, stream?: FakeStream) {
+/** The server as `fetch`, failing like a dropped connection while the network is off.
+ * `version`: the protocol header as a client built against that version would send it. */
+function wire(
+  server: Server,
+  net: ReturnType<typeof fakeNetwork>,
+  stream?: FakeStream,
+  version?: string,
+) {
   const requests: string[] = [];
+  /** The protocol header each request carried, as the client sent it. */
+  const versions: (string | null)[] = [];
   let failures: (Response | Promise<Response>)[] = [];
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     if (!net.network.online()) throw new TypeError("Failed to fetch");
     const req = new Request(input, init);
+    versions.push(req.headers.get(PROTOCOL_HEADER));
+    if (version) req.headers.set(PROTOCOL_HEADER, version);
     const { pathname, search } = new URL(req.url);
     const sent = req.method === "POST" ? (await req.clone().json()).commands.length : undefined;
     requests.push(`${req.method} ${pathname}${search}${sent === undefined ? "" : ` (${sent})`}`);
@@ -106,6 +116,7 @@ function wire(server: Server, net: ReturnType<typeof fakeNetwork>, stream?: Fake
   return {
     fetch,
     requests,
+    versions,
     failWith: (...responses: (Response | Promise<Response>)[]) => (failures = responses),
   };
 }
@@ -148,6 +159,7 @@ async function open({
   token = "ann",
   live = false,
   stream,
+  version,
 }: {
   server?: Server;
   net?: ReturnType<typeof fakeNetwork>;
@@ -155,12 +167,13 @@ async function open({
   token?: string;
   live?: boolean;
   stream?: FakeStream;
+  version?: string;
 } = {}) {
   const storage = await openIndexedDbStorage(name);
   const store = await openLocalStore({ storage, schemaHash: "h1" });
   const outbox = await openOutbox(storage);
   const commands = openCommands({ store, outbox, appliers });
-  const w = wire(server, net, stream);
+  const w = wire(server, net, stream, version);
   const sync = await openSync({
     url: URL_BASE,
     scopes: ["a"],
@@ -419,6 +432,59 @@ describe("sync loop", () => {
     await expect(c.sync.sync()).rejects.toMatchObject({ code: "unauthenticated" });
     await vi.advanceTimersByTimeAsync(120_000);
     expect(c.requests).toEqual(["GET /pull?scope=a"]);
+  });
+
+  it("sends the protocol version on pull, push and stream", async () => {
+    const c = await open({ live: true, stream: fakeStream() });
+    await c.commands.run("a", "notes.create", { id: "n1", title: "Buy rope" });
+    await c.sync.sync();
+    const routes = new Set(c.requests.map((r) => r.split("?")[0]!.split(" (")[0]));
+    expect(routes).toEqual(new Set(["GET /pull", "POST /push", "GET /stream"]));
+    expect(new Set(c.versions)).toEqual(new Set(["1"]));
+  });
+
+  it("stops syncing when the server speaks another protocol version", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    // A client built against version 2, pointed at this version 1 server.
+    const c = await open({ live: true, version: "2" });
+    const mismatch = { code: "protocol_mismatch", status: 426, supported: [1] };
+    await vi.waitFor(() => expect(c.sync.status().error).toMatchObject(mismatch));
+    expect(c.requests).toContain("GET /pull?scope=a");
+    const seen = c.requests.length;
+    await c.commands.run("a", "notes.create", { id: "n1", title: "Buy rope" });
+    c.net.set(false);
+    c.net.set(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await expect(c.sync.sync()).rejects.toMatchObject(mismatch);
+    expect(c.requests.length).toBe(seen);
+    expect(c.sync.status().protocolMismatch).toEqual({ supported: [1] });
+  });
+
+  it("retries a protocol_mismatch body that comes without a 426", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const c = await open();
+    const error = { code: "protocol_mismatch", message: "No.", supported: [1] };
+    c.failWith(Response.json({ error }, { status: 500 }));
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "protocol_mismatch", status: 500 });
+    expect(c.sync.status().protocolMismatch).toBeUndefined();
+    const seen = c.requests.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(c.sync.status().error).toBeUndefined());
+    expect(c.requests.length).toBeGreaterThan(seen);
+  });
+
+  it("retries a 426 without the protocol_mismatch body, as a proxy may send it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const c = await open();
+    c.failWith(new Response("Upgrade Required", { status: 426 }));
+    await expect(c.sync.sync()).rejects.toMatchObject({ code: "internal_error", status: 426 });
+    expect(c.sync.status().protocolMismatch).toBeUndefined();
+    const seen = c.requests.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(c.sync.status().error).toBeUndefined());
+    expect(c.requests.length).toBeGreaterThan(seen);
   });
 
   it("reads a 401 without the error body, as a login page sends it, as sign in again", async () => {
