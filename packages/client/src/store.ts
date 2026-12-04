@@ -77,7 +77,7 @@ export interface LocalStore {
 }
 
 const rowKey = (kind: string, id: string) => `${kind}/${id}`;
-const keyString = (key: Key) =>
+export const keyString = (key: Key) =>
   "id" in key ? `id:${key.id}` : `field:${key.field}=${JSON.stringify(key.value)}`;
 const matches = (key: Key, row: Row) =>
   "id" in key ? row.id === key.id : row.data[key.field] === key.value;
@@ -164,6 +164,9 @@ export async function openLocalStore({
   };
 
   const missingListeners = new Set<(kind: string, key: Key) => void>();
+  // Sets asked for and not yet held: told again to a listener that comes later (a tab that
+  // starts syncing after its first reads), since a read is cached and asks only once.
+  const asked = new Map<string, { kind: string; key: Key }>();
   const loadListeners = new Set<(kind: string) => void>();
   const tell = <A extends unknown[]>(listeners: Iterable<(...args: A) => void>, ...args: A) => {
     for (const listener of listeners) {
@@ -256,7 +259,11 @@ export async function openLocalStore({
           if (onDemand(kind)) {
             loaded = !!key && covered(kind, key) && onDisk;
             // A set no record holds is fetched; a row by id waits for the disk first.
-            const missing = () => key && !covered(kind, key) && tell(missingListeners, kind, key);
+            const missing = () => {
+              if (!key || covered(kind, key)) return;
+              asked.set(`${kind} ${keyString(key)}`, { kind, key });
+              tell(missingListeners, kind, key);
+            };
             if (onDisk || !(key && "id" in key)) missing();
             else load(kind).then(missing, () => {});
           }
@@ -369,6 +376,7 @@ export async function openLocalStore({
           ];
         }
       }
+      for (const [k, ask] of asked) if (covered(ask.kind, ask.key)) asked.delete(k);
       const saved = storage.write([{ type: "put", store: "meta", key: RECORDS, value: records }]);
       const refs = dropped.map(({ kind: k, id, version }) => ({ kind: k, id, version }));
       await Promise.all([saved, refs.length ? store.write({ delete: refs }) : undefined]);
@@ -385,6 +393,9 @@ export async function openLocalStore({
 
     onMissing(listener) {
       missingListeners.add(listener);
+      for (const [k, { kind, key }] of asked)
+        if (covered(kind, key)) asked.delete(k);
+        else tell([listener], kind, key);
       return () => missingListeners.delete(listener);
     },
 

@@ -8,7 +8,7 @@ import type { Row, RowRef, Scope } from "@tideline/protocol";
 import { openCommands, type AnyApplier, type Collections, type Commands } from "./commands.ts";
 import { openOutbox, sendable, type Outbox, type OutboxEntry } from "./outbox.ts";
 import { openIndexedDbStorage, type Storage } from "./storage.ts";
-import { openLocalStore, type Key, type LocalStore } from "./store.ts";
+import { keyString, openLocalStore, type Key, type LocalStore } from "./store.ts";
 import {
   browserNetwork,
   openSync,
@@ -36,6 +36,14 @@ export interface Client {
   status(): SyncStatus;
   /** Called when the status changes. Returns the unsubscribe. */
   subscribe(listener: () => void): () => void;
+  /**
+   * Starts loading `kind`, or the set `key` names, and resolves once it is on hand: for a
+   * hover or a route change. A later read of it sends nothing, and asking again while it loads
+   * gives the same promise. Rejects when its own fetch fails (the load is retried on the
+   * backoff; a round that fails before the fetch is sent doesn't count) or the server refuses
+   * the key, and at once for an on-demand kind without a key, which never loads.
+   */
+  prefetch(kind: string, key?: Key): Promise<void>;
   /** Whether this tab is the one syncing. */
   leading(): boolean;
   close(): void;
@@ -49,16 +57,16 @@ type Message =
   | { type: "leader" }
   | { type: "complete"; kinds: string[] | "all" }
   | { type: "records" }
-  | {
-      type: "error";
-      error?: { message: string; status?: number; code?: string; supported?: number[] };
-    }
+  | { type: "error"; error?: PlainError }
+  | { type: "failed"; asks: { kind: string; key: Key }[]; error: PlainError }
   // follower → leader
   | { type: "run"; entries: OutboxEntry[] }
   | { type: "sync" }
   | { type: "want"; kind: string; key: Key }
   // a new tab → leader: answer with the last error
   | { type: "hello" };
+
+type PlainError = { message: string; status?: number; code?: string; supported?: number[] };
 
 interface Locks {
   request<T>(name: string, options: { signal?: AbortSignal }, run: () => Promise<T>): Promise<T>;
@@ -100,6 +108,7 @@ export async function openClient({
   fetch,
   network = browserNetwork,
   storage: given,
+  batchMs,
 }: {
   name: string;
   schemaHash: string;
@@ -111,6 +120,8 @@ export async function openClient({
   fetch?: typeof globalThis.fetch;
   network?: Network;
   storage?: Storage;
+  /** How long reads of sets the device lacks are collected into one fetch. Default 50 ms. */
+  batchMs?: number;
 }): Promise<Client> {
   // Never fall back on a missing navigator.locks alone: a browser hides it off a secure
   // context, and tabs each leading on one IndexedDB overwrite each other's outbox.
@@ -271,21 +282,33 @@ export async function openClient({
     report();
   };
   // Plain fields: an error object may not survive the channel.
+  const plain = (error: unknown): PlainError =>
+    error instanceof SyncError
+      ? {
+          message: error.message,
+          status: error.status,
+          code: error.code,
+          supported: error.supported,
+        }
+      : { message: String(error) };
   const postError = () =>
-    post({
-      type: "error",
-      error:
-        lastError === undefined
-          ? undefined
-          : lastError instanceof SyncError
-            ? {
-                message: lastError.message,
-                status: lastError.status,
-                code: lastError.code,
-                supported: lastError.supported,
-              }
-            : { message: String(lastError) },
-    });
+    post({ type: "error", error: lastError === undefined ? undefined : plain(lastError) });
+
+  // Prefetches still loading, and keys the server refused (never fetched again), by set.
+  const loadKey = (kind: string, key?: Key) => `${kind} ${key ? keyString(key) : ""}`;
+  const loads = new Map<string, { promise: Promise<void>; fail: (error: unknown) => void }>();
+  const refusals = new Map<string, unknown>();
+  const fetchFailed = (asks: { kind: string; key: Key }[], error: unknown) => {
+    for (const { kind, key } of asks) {
+      const k = loadKey(kind, key);
+      if (error instanceof SyncError && error.code === "invalid_request") refusals.set(k, error);
+      loads.get(k)?.fail(error);
+    }
+  };
+  const tellFailed = (asks: { kind: string; key: Key }[], error: unknown) => {
+    fetchFailed(asks, error);
+    post({ type: "failed", asks, error: plain(error) });
+  };
   listeners.add(report);
   const unsubscribeNetwork = network.subscribe(report);
 
@@ -299,7 +322,11 @@ export async function openClient({
       if (leading) {
         if (message.type === "sync") void syncNow().catch(() => {});
         // Read here too: a key this tab doesn't hold either starts its fetch.
-        if (message.type === "want") store.collection(message.kind).read(message.key);
+        if (message.type === "want") {
+          store.collection(message.kind).read(message.key);
+          const refusal = refusals.get(loadKey(message.kind, message.key));
+          if (refusal) tellFailed([message], refusal);
+        }
         if (message.type === "hello") postError();
         if (message.type !== "run") continue;
         const have = new Set(queue.all().map((e) => e.command.id));
@@ -331,6 +358,7 @@ export async function openClient({
         commands.rebase();
       }
       if (message.type === "error") setError(message.error && revive(message.error));
+      if (message.type === "failed") fetchFailed(message.asks, revive(message.error));
       if (message.type === "ran") answer(message.ids, message.error);
       // A new leader missed what was sent to the old one.
       if (message.type === "leader" && waiting.size)
@@ -375,6 +403,8 @@ export async function openClient({
       commands,
       fetch,
       network,
+      batchMs,
+      onFetchFailed: tellFailed,
     });
     try {
       const sync = await loop;
@@ -425,6 +455,30 @@ export async function openClient({
     subscribe(listener) {
       statusListeners.add(listener);
       return () => statusListeners.delete(listener);
+    },
+    prefetch(kind, key) {
+      if (!key && collections[kind]?.load?.mode === "on_demand")
+        return Promise.reject(new Error(`An on-demand kind loads by key: give "${kind}" one.`));
+      const k = loadKey(kind, key);
+      if (refusals.has(k)) return Promise.reject(refusals.get(k));
+      const pending = loads.get(k);
+      if (pending) return pending.promise;
+      const collection = store.collection(kind);
+      // Reading asks for it: the read is what goes into the batch.
+      if (collection.read(key).loaded) return Promise.resolve();
+      let fail: (error: unknown) => void = () => {};
+      const promise = new Promise<void>((resolve, reject) => {
+        const settle = (error?: unknown) => {
+          offRows();
+          loads.delete(k);
+          if (error === undefined) resolve();
+          else reject(error);
+        };
+        const offRows = collection.subscribe(() => collection.read(key).loaded && settle());
+        fail = (error) => settle(error ?? new Error("The fetch failed."));
+      });
+      loads.set(k, { promise, fail });
+      return promise;
     },
     leading: () => leading,
     close() {
