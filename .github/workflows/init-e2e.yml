@@ -1,0 +1,62 @@
+# Tideline's own (not synced from dotfiles): the scripted `tideline init` runs on
+# scratch copies of keel and skiff (packages/cli/e2e), which orca-checks.yml skips
+# for want of Postgres, Redis and read access to the private templates. Here a
+# skip is a failure (TIDELINE_E2E_REQUIRED).
+#
+# Same self-hosted box as orca-checks.yml; its runner user needs Docker for the
+# service containers. Ports are picked by Docker, so a database already on the
+# box never clashes. TEMPLATE_READ_TOKEN: a fine-grained token with Contents:
+# read on oliversignorini/keel and oliversignorini/skiff.
+name: init-e2e
+on:
+  pull_request:
+    paths:
+      - "packages/**"
+      - "adapters/django/**"
+      - "adapters/drizzle/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/init-e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: init-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: [self-hosted, ollie-vps]
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+      redis:
+        image: redis:8
+        ports: ["6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 30
+    env:
+      CI: "true"
+      TIDELINE_E2E_REQUIRED: "1"
+      TIDELINE_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+      TIDELINE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
+      TIDELINE_TEMPLATE_TOKEN: ${{ secrets.TEMPLATE_READ_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The template token is set
+        run: |
+          if [ -z "$TIDELINE_TEMPLATE_TOKEN" ]; then
+            echo "::error::secret TEMPLATE_READ_TOKEN is missing: keel and skiff are private"
+            exit 1
+          fi
+      - run: pnpm bootstrap
+      - name: tideline init on scratch keel and skiff
+        run: pnpm --filter @tideline/cli exec vitest run e2e
