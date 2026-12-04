@@ -223,6 +223,61 @@ run(
   scratch,
 );
 
+// 4. The Laravel package as Packagist ships it: its folder at HEAD through `git archive`, so its
+// .gitattributes export-ignore applies (uncommitted changes are not in it). Then composer validate
+// and the PSR-4 autoload in the Dockerfile's php image: PHP never runs on the host.
+const archive = "laravel.tar";
+run(`git archive --format=tar -o ${q(join(scratch, archive))} HEAD:adapters/laravel`, repo);
+const shipped = run(`tar -tf ${archive}`, scratch, true)
+  .split(/\s+/)
+  .filter((line) => line && !line.endsWith("/"));
+for (const path of ["composer.json", "src/Tideline.php", "src/TidelineServiceProvider.php"])
+  check(shipped.includes(path), `tideline/laravel: no ${path}`);
+check(
+  shipped.some((path) => path.startsWith("database/migrations/")),
+  "tideline/laravel: no migration",
+);
+for (const path of shipped)
+  check(
+    /^(src|database)\/|^(composer\.json|LICENSE)$/.test(path),
+    `tideline/laravel: ships ${path}`,
+  );
+const image = "tideline-laravel-php";
+run(`docker build -q --target php -t ${image} ${q(join(repo, "adapters/laravel"))}`, repo);
+const classes = [
+  "Tideline",
+  "TidelineServiceProvider",
+  "Pull",
+  "Push",
+  "CommandError",
+  "ProtocolError",
+  "Http\\SyncController",
+]
+  .map((c) => `\\Tideline\\Laravel\\${c}::class`)
+  .join(", ");
+const php = `require "vendor/autoload.php";
+$missing = array_filter([${classes}], fn ($c) => ! class_exists($c));
+if ($missing) { fwrite(STDERR, "not autoloaded: " . implode(", ", $missing) . "\\n"); exit(1); }
+echo "autoload ok\\n";`;
+const composer = spawnSync(
+  "docker",
+  [
+    "run",
+    "-i",
+    "--rm",
+    image,
+    "sh",
+    "-c",
+    // No composer.lock in the archive: resolved as a host app would.
+    `set -e; mkdir /pkg; cd /pkg; tar -x; composer validate --strict; composer install --no-dev --no-interaction --prefer-dist --no-progress -q; php -r '${php}'`,
+  ],
+  { input: readFileSync(join(scratch, archive)), stdio: ["pipe", "inherit", "inherit"] },
+);
+check(
+  composer.status === 0,
+  `tideline/laravel: composer validate or autoload failed (exit ${composer.status})`,
+);
+
 if (failures.length) {
   console.error(`\npack:check failed:\n- ${failures.join("\n- ")}`);
   process.exit(1);
