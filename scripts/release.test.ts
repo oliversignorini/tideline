@@ -141,7 +141,7 @@ describe("pnpm changeset version", () => {
           stdio: "pipe",
         });
       const read = (path: string) => readFileSync(join(dir, path), "utf8");
-      const PACKAGES = ["protocol", "client", "react", "vue"]
+      const PACKAGES = ["protocol", "client", "react", "vue", "cli"]
         .map((p) => `packages/${p}`)
         .concat(["adapters/drizzle", "adapters/supabase"]);
       const versions = () =>
@@ -160,7 +160,8 @@ describe("pnpm changeset version", () => {
       expect(read("adapters/django/pyproject.toml")).toContain(`version = "${next}"`);
       expect(read("adapters/django/uv.lock")).toContain(`name = "tideline-django"`);
       const changelog = read("CHANGELOG.md");
-      expect(changelog).toContain(`## ${next}\n\n### @tideline/client`);
+      expect(changelog).toContain(`## ${next}\n\n### @tideline/`);
+      expect(changelog).toContain("### @tideline/client\n\n#### Minor Changes\n\n- A test change.");
       expect(changelog).toContain("A test change.");
       expect(existsSync(join(dir, "packages/client/CHANGELOG.md"))).toBe(false);
       run("check"); // throws on a mismatch, uv.lock included

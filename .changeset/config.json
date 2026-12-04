@@ -5,6 +5,7 @@
   "fixed": [
     [
       "@tideline/protocol",
+      "@tideline/cli",
       "@tideline/client",
       "@tideline/react",
       "@tideline/vue",
