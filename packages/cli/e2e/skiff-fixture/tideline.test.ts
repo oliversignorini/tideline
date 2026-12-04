@@ -79,7 +79,7 @@ describe("tideline init on skiff", () => {
       const req = new Request(`http://app.test${path}`, init);
       return req.method === "POST" ? sync.POST(req) : sync.GET(req);
     }) as typeof globalThis.fetch;
-    const offline = { online: () => true, subscribe: () => () => {} };
+    const alwaysOnline = { online: () => true, subscribe: () => () => {} };
 
     // The core <TidelineSync> runs, on node:sqlite in place of IndexedDB and Web Locks.
     async function open() {
@@ -104,7 +104,7 @@ describe("tideline init on skiff", () => {
         outbox,
         commands,
         fetch,
-        network: offline,
+        network: alwaysOnline,
         live: false,
       });
       return { store, commands, client };

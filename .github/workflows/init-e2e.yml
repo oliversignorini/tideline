@@ -46,17 +46,21 @@ jobs:
       TIDELINE_E2E_REQUIRED: "1"
       TIDELINE_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
       TIDELINE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
-      TIDELINE_TEMPLATE_TOKEN: ${{ secrets.TEMPLATE_READ_TOKEN }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: The template token is set
+        env:
+          TIDELINE_TEMPLATE_TOKEN: ${{ secrets.TEMPLATE_READ_TOKEN }}
         run: |
           if [ -z "$TIDELINE_TEMPLATE_TOKEN" ]; then
             echo "::error::secret TEMPLATE_READ_TOKEN is missing: keel and skiff are private"
             exit 1
           fi
       - run: pnpm bootstrap
+      # The token only here: no install script on this persistent box sees it.
       - name: tideline init on scratch keel and skiff
+        env:
+          TIDELINE_TEMPLATE_TOKEN: ${{ secrets.TEMPLATE_READ_TOKEN }}
         run: pnpm --filter @tideline/cli exec vitest run e2e
