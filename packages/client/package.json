@@ -1,6 +1,6 @@
 {
   "name": "@tideline/client",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "tideline's browser core: local store, outbox, sync loop, live stream and multi-tab.",
   "license": "MIT",
   "repository": {

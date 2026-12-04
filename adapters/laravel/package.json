@@ -1,6 +1,6 @@
 {
   "name": "@tideline/laravel",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "prepublishOnly": "echo '@tideline/laravel ships on Packagist (tideline/laravel), never npm' && exit 1",

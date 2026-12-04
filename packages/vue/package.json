@@ -1,6 +1,6 @@
 {
   "name": "@tideline/vue",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Vue bindings for tideline: a Provider and composables over the sync client.",
   "license": "MIT",
   "repository": {
