@@ -1,6 +1,8 @@
 // `pnpm pack:check`: builds and packs every published package, then installs the tarballs into a
 // scratch app outside the workspace (no workspace links, no transpilePackages) and proves each
 // public entry point imports and typechecks. Same for the Django wheel, in a fresh venv.
+// `--registry <version>`: the same checks on that version as published to npm and PyPI, in place
+// of local builds (the release workflow's post-publish check).
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,6 +33,10 @@ const ENTRIES = [
 const ALWAYS = /^(package\.json|README(\.md)?|LICENSE(\.md)?)$/i;
 const TEST = /\.(test|spec)\.[cm]?[jt]sx?$|\.test\.d\.ts$|(^|\/)[\w-]+-fixture\//;
 
+const flag = process.argv.indexOf("--registry");
+const published = flag < 0 ? undefined : process.argv[flag + 1];
+if (flag >= 0 && !published) throw new Error("--registry needs a version");
+
 const scratch = mkdtempSync(join(tmpdir(), "tideline-pack-check-"));
 const failures: string[] = [];
 const check = (ok: unknown, what: string) => ok || failures.push(what);
@@ -50,18 +56,20 @@ function run(cmd: string, cwd: string, capture = false, allowFail = false): stri
 const q = (path: string) => JSON.stringify(path);
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 
-// 1. Build and pack.
-run(`pnpm ${PACKAGES.map((p) => `--filter ./${p}`).join(" ")} run build`, repo);
+// 1. Build and pack, or fetch the published tarballs.
+if (!published) run(`pnpm ${PACKAGES.map((p) => `--filter ./${p}`).join(" ")} run build`, repo);
 const tarballs = join(scratch, "tarballs");
 mkdirSync(tarballs);
 const deps: Record<string, string> = {};
 for (const dir of PACKAGES) {
   // No --json: an older pnpm (9, as a pnpm-run caller puts on PATH) lacks it for pack.
   const before = new Set(readdirSync(tarballs));
-  run(`pnpm pack --pack-destination ${q(tarballs)}`, join(repo, dir), true);
-  const filename = readdirSync(tarballs).find((f) => !before.has(f));
-  if (!filename) throw new Error(`pnpm pack made no tarball in ${dir}`);
   const name = json(join(repo, dir, "package.json")).name as string;
+  if (published)
+    run(`npm pack ${name}@${published} --pack-destination ${q(tarballs)}`, tarballs, true);
+  else run(`pnpm pack --pack-destination ${q(tarballs)}`, join(repo, dir), true);
+  const filename = readdirSync(tarballs).find((f) => !before.has(f));
+  if (!filename) throw new Error(`pack made no tarball for ${name}`);
   deps[name] = `file:${resolve(tarballs, filename).replaceAll("\\", "/")}`;
   // A relative path: GNU tar reads "C:" in a Windows path as a remote host.
   const files = run(`tar -tzf ${q(filename)}`, tarballs, true)
@@ -157,7 +165,12 @@ run("node smoke.ts", app);
 // 3. The Django wheel and sdist, then a fresh venv that installs the wheel and migrates.
 const django = join(repo, "adapters/django");
 const py = join(scratch, "py");
-run(`uv build --out-dir ${q(py)}`, django);
+if (published) {
+  // pip, not uv: uv has no download. --no-binary fetches the sdist alongside the wheel.
+  const pip = `uvx pip download tideline-django==${published} --no-deps --dest ${q(py)}`;
+  run(pip, scratch);
+  run(`${pip} --no-binary :all:`, scratch);
+} else run(`uv build --out-dir ${q(py)}`, django);
 const wheel = readdirSync(py).find((f) => f.endsWith(".whl"));
 const sdist = readdirSync(py).find((f) => f.endsWith(".tar.gz"));
 if (!wheel || !sdist) throw new Error("uv build made no wheel or no sdist");

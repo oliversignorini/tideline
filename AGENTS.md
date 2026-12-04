@@ -11,6 +11,7 @@ A hand-built sync engine for Ollie's apps. The browser keeps a copy of the data,
 - Conformance: `pnpm conformance <base-url>` (an adapter's demo app); `pnpm reference-server [port]` starts one to point it at. Contract: `docs/protocol.md`, "Conformance"
 - Copy into an app: `pnpm vendor <dest> <protocol|client|react|vue|drizzle|supabase|django>...` (`docs/install/`); a vendored `react` or `vue` copy resolves the framework from the host app's `node_modules`, so put it inside the app
 - CI runs the `checks:` block in `orca.yaml`.
+- Release: a `v*` tag on `main` runs `.github/workflows/release.yml` (gate, publish, install back); dry run by `workflow_dispatch`. `docs/releasing.md`
 
 ## Layout
 
