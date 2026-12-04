@@ -301,8 +301,11 @@ export async function openClient({
   const refusals = new Map<string, unknown>();
   // One rejected promise per refused set: a suspended render sees it settle once, then throws.
   const refused = new Map<string, Promise<void>>();
-  const refuse = (k: string, error: unknown) =>
-    refused.get(k) ?? refused.set(k, Promise.reject(error)).get(k)!;
+  const refuse = (k: string, error: unknown) => {
+    let promise = refused.get(k);
+    if (!promise) refused.set(k, (promise = Promise.reject(error)));
+    return promise;
+  };
   const fetchFailed = (asks: { kind: string; key: Key }[], error: unknown) => {
     for (const { kind, key } of asks) {
       const k = loadKey(kind, key);
