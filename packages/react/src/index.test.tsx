@@ -21,7 +21,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { afterEach, expect, expectTypeOf, it } from "vitest";
 
 import { createTideline } from "./index";
@@ -71,11 +71,11 @@ afterEach(() => {
 let dbCount = 0;
 /** The multi-tab client (D13), alone in its database, on the demo server as ann. */
 async function open({
+  server = createDemoServer(),
   failing = false,
   defined = collections as Collections,
   version = undefined as string | undefined,
 } = {}) {
-  const server = createDemoServer();
   const client = await openClient({
     name: `tideline-react-${++dbCount}`,
     schemaHash: "h1",
@@ -198,6 +198,58 @@ it("reports a kind not loaded on the first render, never an empty list", async (
   expect(result.current).toEqual({ loaded: false, rows: [] });
   await waitFor(() => expect(result.current.loaded).toBe(true));
   expect(result.current.rows).toEqual([]); // loaded, and empty
+});
+
+const onDemand = { note: collection<Note>({ mode: "on_demand" }) };
+const lazy = createTideline({ collections: onDemand, appliers });
+
+function Titled({ title }: { title: string }) {
+  const { rows } = lazy.useCollection("note", { field: "title", value: title }, { suspend: true });
+  if (!rows.length) return <p>no notes</p>;
+  return (
+    <ul>
+      {rows.map((n) => (
+        <li key={n.id}>{n.data.title}</li>
+      ))}
+    </ul>
+  );
+}
+
+it("suspends while an on-demand set is not loaded: the fallback, never the empty state", async () => {
+  const server = createDemoServer();
+  await server.handle(
+    new Request("http://tideline.test/push", {
+      method: "POST",
+      headers: { authorization: "Bearer ann", "content-type": "application/json" },
+      body: JSON.stringify({
+        scope: "a",
+        commands: [
+          {
+            id: crypto.randomUUID(),
+            name: "notes.create",
+            args: { id: "0193a5e2-0000-7000-8000-000000000001", title: "rope" },
+          },
+        ],
+      }),
+    }),
+  );
+  const client = await open({ server, defined: onDemand });
+  const empty: string[] = [];
+  const observer = new MutationObserver(() => {
+    if (document.body.textContent?.includes("no notes")) empty.push("seen");
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  render(
+    <lazy.Provider client={client}>
+      <Suspense fallback={<p>loading</p>}>
+        <Titled title="rope" />
+      </Suspense>
+    </lazy.Provider>,
+  );
+  screen.getByText("loading");
+  expect((await screen.findByRole("listitem")).textContent).toBe("rope");
+  observer.disconnect();
+  expect(empty).toEqual([]);
 });
 
 it("refuses a hook outside the Provider", () => {
