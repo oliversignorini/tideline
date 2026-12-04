@@ -129,6 +129,16 @@ describe("init on a skiff-shaped app", () => {
     expect(result.steps).toContainEqual({ path: "lib/tideline/server.ts", action: "exists" });
   });
 
+  it("refuses a schema that isn't one file, before writing anything", () => {
+    const root = app({
+      ...SKIFF,
+      "drizzle.config.ts": "export default { schema: './lib/db/schema/*.ts' }\n",
+    });
+    const before = snapshot(root);
+    expect(() => init(root)).toThrow(/one schema file/);
+    expect(snapshot(root)).toEqual(before);
+  });
+
   it("writes nothing on a dry run, but plans the same steps", () => {
     const root = app(SKIFF);
     const before = snapshot(root);
@@ -163,6 +173,16 @@ describe("init on a keel-shaped app", () => {
     ]);
   });
 
+  it("refuses settings without INSTALLED_APPS, before writing anything", () => {
+    const root = app({
+      ...KEEL,
+      "apps/api/config/settings/base.py": 'ROOT_URLCONF = "config.urls"\n',
+    });
+    const before = snapshot(root);
+    expect(() => init(root)).toThrow(/INSTALLED_APPS/);
+    expect(snapshot(root)).toEqual(before);
+  });
+
   it("is a no-op the second time", () => {
     const root = app(KEEL);
     init(root);
@@ -176,7 +196,7 @@ describe("init on a keel-shaped app", () => {
       "manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "mysite.settings")\n',
       "requirements.txt": "Django==6.1\n",
       "mysite/__init__.py": "",
-      "mysite/settings.py": 'ROOT_URLCONF = "mysite.urls"\n',
+      "mysite/settings.py": 'ROOT_URLCONF = "mysite.urls"\nINSTALLED_APPS = []\n',
       "mysite/urls.py": "urlpatterns = []\n",
     });
     const result = init(root);

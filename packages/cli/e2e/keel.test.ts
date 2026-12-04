@@ -60,18 +60,19 @@ describe.skipIf(Boolean(skip))("tideline init on keel", { timeout: 15 * 60_000 }
 
     copyFileSync(join(fixtures("keel"), "tideline.py"), join(api, "config/tideline.py"));
     const settings = join(api, "config/settings/base.py");
-    writeFileSync(
-      settings,
-      readFileSync(settings, "utf8")
-        .replace(
-          '{"item": "config.tideline.item_rows"}',
-          '{"widget": "config.tideline.widget_rows"}',
-        )
-        .replace(
-          '{"items.create": "config.tideline.create_item"}',
-          '{"widgets.create": "config.tideline.create_widget", "widgets.delete": "config.tideline.delete_widget"}',
-        ),
-    );
+    // Settings' ROWS and COMMANDS, from the example kind to widgets.
+    let text = readFileSync(settings, "utf8");
+    for (const [from, to] of [
+      ['{"item": "config.tideline.item_rows"}', '{"widget": "config.tideline.widget_rows"}'],
+      [
+        '{"items.create": "config.tideline.create_item"}',
+        '{"widgets.create": "config.tideline.create_widget", "widgets.delete": "config.tideline.delete_widget"}',
+      ],
+    ] as const) {
+      expect(text).toContain(from);
+      text = text.replace(from, to);
+    }
+    writeFileSync(settings, text);
     copyFileSync(join(fixtures("keel"), "test_tideline.py"), join(api, "tests/test_tideline.py"));
     // keel's conftest wants its built email templates; these tests send no mail.
     mkdirSync(join(root, "packages/emails/dist"), { recursive: true });
