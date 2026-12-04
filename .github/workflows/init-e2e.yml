@@ -1,12 +1,11 @@
 # Tideline's own (not synced from dotfiles): the scripted `tideline init` runs on
 # scratch copies of keel and skiff (packages/cli/e2e), which orca-checks.yml skips
-# for want of Postgres, Redis and read access to the private templates. Here a
-# skip is a failure (TIDELINE_E2E_REQUIRED).
+# for want of Postgres and Redis. Both templates are public and cloned anonymously
+# over https. Here a skip is a failure (TIDELINE_E2E_REQUIRED).
 #
 # Same self-hosted box as orca-checks.yml; its runner user needs Docker for the
 # service containers. Ports are picked by Docker, so a database already on the
-# box never clashes. TEMPLATE_READ_TOKEN: a fine-grained token with Contents:
-# read on oliversignorini/keel and oliversignorini/skiff.
+# box never clashes.
 name: init-e2e
 on:
   pull_request:
@@ -48,19 +47,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: The template token is set
-        env:
-          TIDELINE_TEMPLATE_TOKEN: ${{ secrets.TEMPLATE_READ_TOKEN }}
-        run: |
-          if [ -z "$TIDELINE_TEMPLATE_TOKEN" ]; then
-            echo "::error::secret TEMPLATE_READ_TOKEN is missing: keel and skiff are private"
-            exit 1
-          fi
       - run: pnpm bootstrap
-      # The token only here: no install script on this persistent box sees it.
       - name: tideline init on scratch keel and skiff
         env:
-          TIDELINE_TEMPLATE_TOKEN: ${{ secrets.TEMPLATE_READ_TOKEN }}
           # The job context (service ports) is only readable at step level.
           TIDELINE_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
           TIDELINE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
