@@ -1,0 +1,14 @@
+# Packagist's dist zip carries the package only: src/, database/, composer.json, LICENSE.
+/demo export-ignore
+/tests export-ignore
+/node_modules export-ignore
+/.dockerignore export-ignore
+/.gitattributes export-ignore
+/Dockerfile export-ignore
+/composer.lock export-ignore
+/conformance.test.ts export-ignore
+/package.json export-ignore
+/phpstan.neon export-ignore
+/phpunit.xml export-ignore
+/pint.json export-ignore
+/tsconfig.json export-ignore

@@ -1,0 +1,42 @@
+// The full conformance suite over HTTP against the Laravel demo (`demo/`), built and run in
+// Docker: PHP never runs on the host (ballast's rule). A fresh container is a fresh database.
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+import { afterAll, expect, it } from "vitest";
+
+import { VISIBILITY_CHECKS, runConformance } from "@tideline/protocol/conformance";
+
+const context = fileURLToPath(new URL(".", import.meta.url));
+const image = "tideline-laravel-demo";
+const docker = (...args: string[]) =>
+  execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+
+let container: string | undefined;
+afterAll(() => {
+  if (container) docker("rm", "-f", container);
+});
+
+async function serve() {
+  docker("build", "-q", "-t", image, context);
+  container = docker("run", "-d", "-p", "127.0.0.1::8000", image);
+  // "127.0.0.1:49153"
+  const url = `http://${docker("port", container, "8000").split("\n")[0]}/api/tideline`;
+  for (const deadline = Date.now() + 30_000; ;) {
+    const up = await fetch(`${url}/pull?scope=a`).then(
+      (r) => r.status === 401,
+      () => false,
+    );
+    if (up) return url;
+    expect(Date.now() < deadline, "the Laravel demo didn't start").toBe(true);
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+it("passes the full conformance suite", { timeout: 600_000 }, async () => {
+  // Per-row visibility (#48) is not in this adapter yet: #91 drops this skip.
+  const results = await runConformance(await serve(), { skip: VISIBILITY_CHECKS });
+  expect(results.filter((r) => !r.ok)).toEqual([]);
+  // Every check ran: the list in packages/protocol/src/conformance.test.ts.
+  expect(results).toHaveLength(13);
+});
