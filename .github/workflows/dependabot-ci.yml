@@ -22,7 +22,7 @@ jobs:
 
       # uv first: a Node bootstrap may sync a nested Python app (apps/api/uv.lock).
       - if: hashFiles('**/uv.lock') != ''
-        uses: astral-sh/setup-uv@v10.4.0 # no floating major tags since v8
+        uses: astral-sh/setup-uv@v10.4.1 # no floating major tags since v8
 
       # Node: pnpm or npm, by lockfile. Setup is the repo's .github/ci-setup.sh,
       # else its `bootstrap` script (e.g. builds packages tests import), else a
