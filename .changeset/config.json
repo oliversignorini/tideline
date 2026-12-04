@@ -9,7 +9,8 @@
       "@tideline/react",
       "@tideline/vue",
       "@tideline/drizzle",
-      "@tideline/supabase"
+      "@tideline/supabase",
+      "@tideline/laravel"
     ]
   ],
   "linked": [],

@@ -13,9 +13,12 @@ use Tideline\Laravel\Http\SyncController;
  *
  * - `Tideline::rows($kind, fn (string $scope, array $ids): iterable)`: the live rows of one
  *   kind among `$ids`, each `['id' => …, 'version' => …, 'data' => […]]`. An id it leaves out
- *   was deleted. `$ids` are lower-case UUIDs, as on the wire and in the change log; return each
- *   row's id exactly so. A host keeping upper- or mixed-case ids gets an exception from
- *   `recordChange` at write time instead of its live rows pulled as tombstones.
+ *   was deleted, so it must return every id it is asked for that exists. `$ids` are lower-case
+ *   UUIDs, as on the wire and in the change log, so the id rule: **store** synced ids as
+ *   lower-case UUIDs, and return each row's id exactly so. The adapter can't see how the host
+ *   stores ids: a host storing upper-case ids and lowercasing them before `recordChange` has
+ *   its lookup miss and its live rows pulled as tombstones. `php artisan tideline:check-ids
+ *   <table>…` fails on a stored id that breaks the rule; run it in the deploy.
  * - `Tideline::command($name, fn ($user, string $scope, array $args): ?array)`: the command
  *   registry. `$args` is the JSON object as an array; objects nested in it stay `stdClass`.
  *   A handler writes through the host's services (each calling `recordChange`) and throws
@@ -72,7 +75,9 @@ final class Tideline
      * its tombstone takes the version from here), and return its `seq`. Call it last in the
      * writing service's `DB::transaction()`: it holds the scope's counter lock until that commits.
      * `$id` must be a lower-case UUID, the form the wire carries: anything else throws
-     * `InvalidArgumentException` and logs nothing, so the rows hook always finds a logged id.
+     * `InvalidArgumentException` and logs nothing. Pass the id as stored, never lowercased here:
+     * the rows hook looks it up as given, so a stored upper-case id would pull as a tombstone
+     * (the id rule, in the class docblock; `tideline:check-ids` checks the stored ids).
      */
     public static function recordChange(string $scope, string $kind, string $id, int $version): int
     {
