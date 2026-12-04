@@ -698,6 +698,25 @@ describe("a schema hash per kind", () => {
     expect(titles(removed.store.collection("note").all())).toEqual(["note"]);
   });
 
+  it("pulls again a kind dropped from the hashes that the app still defines", async () => {
+    const server = twoKinds();
+    await elsewhere(server, "tasks.create", { id: T1, title: "task" });
+    const collections = { note: collection(), task: collection() };
+    const first = await open({ server, collections, schemaHash: { note: "1", task: "1" } });
+    await first.sync.sync();
+    first.sync.close();
+
+    const again = await open({ server, name: first.name, collections, schemaHash: { note: "1" } });
+    const tasks = again.store.collection("task");
+    expect(tasks.read().loaded).toBe(false);
+    await again.sync.sync();
+    expect(pulls(again.requests).filter((r) => !r.includes("since="))).toEqual([
+      "GET /pull?scope=a&kinds=task",
+    ]);
+    await vi.waitFor(() => expect(tasks.read().loaded).toBe(true));
+    expect(titles(tasks.read().rows)).toEqual(["task"]);
+  });
+
   it("finishes a reload cut short once reopened", async () => {
     const server = twoKinds();
     await elsewhere(server, "notes.create", { id: N1, title: "note" });

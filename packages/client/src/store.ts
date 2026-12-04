@@ -127,7 +127,7 @@ export async function openLocalStore({
   const perKind = typeof schemaHash === "string" ? undefined : { ...schemaHash };
   const stored = await storage.get<string | Record<string, string>>("meta", "schema_hash");
   // A per-kind store keeps its hashes as an object; a v1 store's string clears once.
-  const sameKinds = perKind !== undefined && typeof stored === "object";
+  const sameKinds = perKind !== undefined && stored !== null && typeof stored === "object";
   if (
     (sameKinds ? false : JSON.stringify(stored) !== JSON.stringify(schemaHash)) ||
     ((await storage.get<string>("meta", "load_modes")) ?? "[]") !== modes
@@ -152,8 +152,11 @@ export async function openLocalStore({
         (r) => !gone.has(r.kind),
       );
       const was = (await storage.get<string[]>("meta", RELOADING)) ?? [];
-      // A removed kind is only dropped; a changed or new one is pulled again.
-      const next = [...new Set([...was, ...stale])].filter((k) => Object.hasOwn(perKind, k));
+      // A removed kind is only dropped, unless the app still defines it; a changed or new one
+      // is pulled again.
+      const next = [...new Set([...was, ...stale])].filter(
+        (k) => Object.hasOwn(perKind, k) || Object.hasOwn(collections, k),
+      );
       await storage.write([
         // A driver that ignores the prefix returns other kinds too: keep them.
         ...rows

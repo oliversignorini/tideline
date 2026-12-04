@@ -280,7 +280,10 @@ export async function openSync({
       streams = streams.map((s) =>
         s.tokens ? { ...s, tokens: s.tokens.filter((t) => !stale.has(kindOfToken(t))) } : s,
       );
-      const again = [...stale].filter((k) => Object.hasOwn(hashes!, k));
+      // As in the store: a kind still defined is pulled again even if its hash is gone.
+      const again = [...stale].filter(
+        (k) => Object.hasOwn(hashes ?? {}, k) || Object.hasOwn(collections ?? {}, k),
+      );
       if (whole && again.length) streams.push({ tokens: again, seq: 0, done: false });
       rows = rows.filter((r) => !stale.has(r.kind));
     }

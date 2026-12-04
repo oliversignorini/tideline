@@ -137,7 +137,8 @@ export async function openClient({
   };
   // One tab at a time checks the schema hash, so two tabs opening together can't clear what
   // the other just wrote. shortcut: tabs on two app versions still clear each other's copy
-  // and the leader writes deltas over the cleared store (D14); fix when versions must share a browser.
+  // and the leader writes deltas over the cleared store (D14); with per-kind hashes a kind the
+  // newer tab cleared reads "not loaded" until it leads (D24). Fix when versions must share a browser.
   const base = await locks.request(`tideline:${name}:open`, {}, () =>
     openLocalStore({ storage: gated, schemaHash, collections }),
   );
