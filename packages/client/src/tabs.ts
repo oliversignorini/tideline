@@ -55,7 +55,35 @@ type Message =
   | { type: "run"; entries: OutboxEntry[] }
   | { type: "sync" };
 
-/** Opens the database `name` and syncs it from whichever of its tabs leads. */
+interface Locks {
+  request<T>(name: string, options: { signal?: AbortSignal }, run: () => Promise<T>): Promise<T>;
+}
+
+/** For a one-process driver (React Native has no Web Locks): a lock is a queue per name in memory. */
+function memoryLocks(): Locks {
+  const tails = new Map<string, Promise<unknown>>();
+  return {
+    request(name, { signal }, run) {
+      const turn = (tails.get(name) ?? Promise.resolve()).then(() => {
+        signal?.throwIfAborted();
+        return run();
+      });
+      tails.set(
+        name,
+        turn.catch(() => {}),
+      );
+      return turn;
+    },
+  };
+}
+
+/** React Native has no BroadcastChannel either, and no other tab to tell. */
+const loneChannel = () =>
+  ({ onmessage: null, postMessage() {}, close() {} }) as unknown as BroadcastChannel;
+
+/** Opens the database `name` and syncs it from whichever of its tabs leads. `storage` is
+ * the driver it keeps its copy in, closed with the client; IndexedDB's database `name` when
+ * left out. An Expo app passes `openSqliteStorage(...)`. */
 export async function openClient({
   name,
   schemaHash,
@@ -66,6 +94,7 @@ export async function openClient({
   headers,
   fetch,
   network = browserNetwork,
+  storage: given,
 }: {
   name: string;
   schemaHash: string;
@@ -76,16 +105,26 @@ export async function openClient({
   headers?: Record<string, string>;
   fetch?: typeof globalThis.fetch;
   network?: Network;
+  storage?: Storage;
 }): Promise<Client> {
-  const { locks } = navigator;
+  // Never fall back on a missing navigator.locks alone: a browser hides it off a secure
+  // context, and tabs each leading on one IndexedDB overwrite each other's outbox.
+  const locks: Locks | undefined = given?.oneProcess ? memoryLocks() : globalThis.navigator?.locks;
+  if (!locks)
+    throw new Error(
+      "tideline needs Web Locks (navigator.locks) to pick one syncing tab, and this browser hides them: the page is not a secure context. Serve it over https or from localhost.",
+    );
   let leading = false;
   let closed = false;
   let toDisk = true;
   // Open before reading disk, so nothing the leader sends meanwhile is missed.
-  const channel = new BroadcastChannel(`tideline:${name}`);
+  const channel =
+    typeof BroadcastChannel === "undefined"
+      ? loneChannel()
+      : new BroadcastChannel(`tideline:${name}`);
   const early: Message[][] = [];
   channel.onmessage = ({ data }: MessageEvent<Message[]>) => early.push(data);
-  const storage = await openIndexedDbStorage(name);
+  const storage = given ?? (await openIndexedDbStorage(name));
   const gated: Storage = {
     ...storage,
     write: (ops) => (toDisk ? storage.write(ops) : Promise.resolve()),
@@ -93,7 +132,7 @@ export async function openClient({
   // One tab at a time checks the schema hash, so two tabs opening together can't clear what
   // the other just wrote. shortcut: tabs on two app versions still clear each other's copy
   // and the leader writes deltas over the cleared store (D14); fix when versions must share a browser.
-  const base = await locks.request(`tideline:${name}:open`, () =>
+  const base = await locks.request(`tideline:${name}:open`, {}, () =>
     openLocalStore({ storage: gated, schemaHash }),
   );
   let queue = await openOutbox(gated);
