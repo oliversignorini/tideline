@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 /** A client whose fetch requests are logged with their keys; `fail` answers them 500. */
-async function open({ fail = () => false, lead = true } = {}) {
+async function open({ fail = (): boolean => false, lead = true } = {}) {
   const server = createDemoServer();
   for (let n = 1; n <= 25; n++)
     await server.handle(

@@ -36,6 +36,12 @@ export interface Client {
   status(): SyncStatus;
   /** Called when the status changes. Returns the unsubscribe. */
   subscribe(listener: () => void): () => void;
+  /**
+   * Starts loading `kind`, or the set `key` names, and resolves once it is on hand: for a
+   * hover or a route change. A later read of it sends nothing. Rejects when the syncing tab's
+   * next round fails; that tab retries the load on its backoff.
+   */
+  prefetch(kind: string, key?: Key): Promise<void>;
   /** Whether this tab is the one syncing. */
   leading(): boolean;
   close(): void;
@@ -100,6 +106,7 @@ export async function openClient({
   fetch,
   network = browserNetwork,
   storage: given,
+  batchMs,
 }: {
   name: string;
   schemaHash: string;
@@ -111,6 +118,8 @@ export async function openClient({
   fetch?: typeof globalThis.fetch;
   network?: Network;
   storage?: Storage;
+  /** How long reads of sets the device lacks are collected into one fetch. Default 50 ms. */
+  batchMs?: number;
 }): Promise<Client> {
   // Never fall back on a missing navigator.locks alone: a browser hides it off a secure
   // context, and tabs each leading on one IndexedDB overwrite each other's outbox.
@@ -375,6 +384,7 @@ export async function openClient({
       commands,
       fetch,
       network,
+      batchMs,
     });
     try {
       const sync = await loop;
@@ -425,6 +435,30 @@ export async function openClient({
     subscribe(listener) {
       statusListeners.add(listener);
       return () => statusListeners.delete(listener);
+    },
+    prefetch(kind, key) {
+      const collection = store.collection(kind);
+      const before = lastError;
+      return new Promise<void>((resolve, reject) => {
+        const off = () => {
+          offRows();
+          statusListeners.delete(failed);
+        };
+        // Reading asks for it: the read is what goes into the batch.
+        const check = () => {
+          if (!collection.read(key).loaded) return;
+          off();
+          resolve();
+        };
+        const offRows = collection.subscribe(check);
+        const failed = () => {
+          if (!lastError || lastError === before) return;
+          off();
+          reject(lastError);
+        };
+        statusListeners.add(failed);
+        check();
+      });
     },
     leading: () => leading,
     close() {

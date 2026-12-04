@@ -190,6 +190,7 @@ export async function openSync({
   network = browserNetwork,
   live = true,
   collections,
+  batchMs = 50,
 }: {
   /** The base URL the adapter's three routes sit under. */
   url: string;
@@ -206,6 +207,8 @@ export async function openSync({
   live?: boolean;
   /** How each kind loads (docs/protocol.md, "Partial pull"). Without it, the whole scope. */
   collections?: Collections;
+  /** How long reads of sets the device lacks are collected into one fetch. Default 50 ms. */
+  batchMs?: number;
 }): Promise<Sync> {
   const base = url.replace(/\/$/, "");
   const scopes = new Set(scopeList);
@@ -740,11 +743,16 @@ export async function openSync({
       await running?.catch(() => {});
       if (!running && !timer) await sync();
     })().catch(() => {});
+  let fetchTimer: ReturnType<typeof setTimeout> | undefined;
   const unsubscribeMissing = store.onMissing((kind, key) => {
     const k = `${kind} ${JSON.stringify(key)}`;
     if (wanted.has(k) || refused.has(k) || !onDemand.has(kind)) return;
     wanted.set(k, { kind, key });
-    kick();
+    // Asks within the window go in one fetch (Linear's batch loader waits 50 ms).
+    fetchTimer ??= setTimeout(() => {
+      fetchTimer = undefined;
+      kick();
+    }, batchMs);
   });
 
   const unsubscribe = network.subscribe(() => {
@@ -779,6 +787,7 @@ export async function openSync({
       closed = true;
       clearTimeout(timer);
       clearTimeout(pushTimer);
+      clearTimeout(fetchTimer);
       stopListening();
       unsubscribe();
       unsubscribeOutbox();
