@@ -2,12 +2,21 @@
 name = "tideline-django"
 version = "0.1.0"
 description = "Django adapter for the tideline sync protocol."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "django>=6.1.3",
     "django-ninja>=1.8.0",
     "redis>=8.2.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/oliversignorini/tideline"
+Documentation = "https://github.com/oliversignorini/tideline/blob/main/docs/protocol.md"
+Changelog = "https://github.com/oliversignorini/tideline/blob/main/CHANGELOG.md"
+Issues = "https://github.com/oliversignorini/tideline/issues"
 
 [dependency-groups]
 dev = [
