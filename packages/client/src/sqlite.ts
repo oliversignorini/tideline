@@ -1,6 +1,6 @@
 // The Expo SQLite driver (D13): the same Storage as IndexedDB, on a database the app opens
 // with expo-sqlite. Every store lives in one key/value table; values are JSON.
-import type { Storage } from "./storage.ts";
+import { refuseUndefined, type Storage } from "./storage.ts";
 
 /** The part of expo-sqlite's `SQLiteDatabase` this driver uses. */
 export interface SqliteDatabase {
@@ -38,6 +38,7 @@ export async function openSqliteStorage(db: SqliteDatabase): Promise<Storage> {
   };
 
   return {
+    oneProcess: true,
     get: (store, key) =>
       serial(async () => {
         const row = await db.getFirstAsync<{ value: string }>(
@@ -64,6 +65,7 @@ export async function openSqliteStorage(db: SqliteDatabase): Promise<Storage> {
       serial(async () => {
         if (ops.length === 0) return;
         // Encoded before BEGIN: a value that can't be stored fails the write with nothing written.
+        refuseUndefined(ops);
         const values = ops.map((op) => (op.type === "put" ? json(op.value) : null));
         await db.execAsync("BEGIN");
         try {

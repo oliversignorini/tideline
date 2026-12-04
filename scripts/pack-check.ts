@@ -1,6 +1,8 @@
 // `pnpm pack:check`: builds and packs every published package, then installs the tarballs into a
 // scratch app outside the workspace (no workspace links, no transpilePackages) and proves each
 // public entry point imports and typechecks. Same for the Django wheel, in a fresh venv.
+// `--registry <version>`: the same checks on that version as published to npm and PyPI, in place
+// of local builds (the release workflow's post-publish check).
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,6 +33,10 @@ const ENTRIES = [
 const ALWAYS = /^(package\.json|README(\.md)?|LICENSE(\.md)?)$/i;
 const TEST = /\.(test|spec)\.[cm]?[jt]sx?$|\.test\.d\.ts$|(^|\/)[\w-]+-fixture\//;
 
+const flag = process.argv.indexOf("--registry");
+const published = flag < 0 ? undefined : process.argv[flag + 1];
+if (flag >= 0 && !published) throw new Error("--registry needs a version");
+
 const scratch = mkdtempSync(join(tmpdir(), "tideline-pack-check-"));
 const failures: string[] = [];
 const check = (ok: unknown, what: string) => ok || failures.push(what);
@@ -50,18 +56,20 @@ function run(cmd: string, cwd: string, capture = false, allowFail = false): stri
 const q = (path: string) => JSON.stringify(path);
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 
-// 1. Build and pack.
-run(`pnpm ${PACKAGES.map((p) => `--filter ./${p}`).join(" ")} run build`, repo);
+// 1. Build and pack, or fetch the published tarballs.
+if (!published) run(`pnpm ${PACKAGES.map((p) => `--filter ./${p}`).join(" ")} run build`, repo);
 const tarballs = join(scratch, "tarballs");
 mkdirSync(tarballs);
 const deps: Record<string, string> = {};
 for (const dir of PACKAGES) {
   // No --json: an older pnpm (9, as a pnpm-run caller puts on PATH) lacks it for pack.
   const before = new Set(readdirSync(tarballs));
-  run(`pnpm pack --pack-destination ${q(tarballs)}`, join(repo, dir), true);
-  const filename = readdirSync(tarballs).find((f) => !before.has(f));
-  if (!filename) throw new Error(`pnpm pack made no tarball in ${dir}`);
   const name = json(join(repo, dir, "package.json")).name as string;
+  if (published)
+    run(`npm pack ${name}@${published} --pack-destination ${q(tarballs)}`, tarballs, true);
+  else run(`pnpm pack --pack-destination ${q(tarballs)}`, join(repo, dir), true);
+  const filename = readdirSync(tarballs).find((f) => !before.has(f));
+  if (!filename) throw new Error(`pack made no tarball for ${name}`);
   deps[name] = `file:${resolve(tarballs, filename).replaceAll("\\", "/")}`;
   // A relative path: GNU tar reads "C:" in a Windows path as a remote host.
   const files = run(`tar -tzf ${q(filename)}`, tarballs, true)
@@ -157,10 +165,16 @@ run("node smoke.ts", app);
 // 3. The Django wheel and sdist, then a fresh venv that installs the wheel and migrates.
 const django = join(repo, "adapters/django");
 const py = join(scratch, "py");
-run(`uv build --out-dir ${q(py)}`, django);
+if (published) {
+  // pip, not uv: uv has no download. --no-binary fetches the sdist alongside the wheel.
+  const pip = `uvx pip download tideline-django==${published} --no-deps --dest ${q(py)}`;
+  run(pip, scratch);
+  run(`${pip} --no-binary :all:`, scratch);
+} else run(`uv build --out-dir ${q(py)}`, django);
 const wheel = readdirSync(py).find((f) => f.endsWith(".whl"));
 const sdist = readdirSync(py).find((f) => f.endsWith(".tar.gz"));
-if (!wheel || !sdist) throw new Error("uv build made no wheel or no sdist");
+if (!wheel || !sdist)
+  throw new Error(`${published ? "PyPI" : "uv build"} gave no wheel or no sdist`);
 const venv = join(scratch, "venv");
 run(`uv venv --no-project ${q(venv)}`, scratch);
 const python = join(venv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
@@ -207,6 +221,61 @@ sys.exit(1 if failures else 0)
 run(
   `${q(python)} -I ${q(join(scratch, "check_wheel.py"))} ${q(join(py, wheel))} ${q(join(py, sdist))} ${q(join(scratch, "db.sqlite3"))}`,
   scratch,
+);
+
+// 4. The Laravel package as Packagist ships it: its folder at HEAD through `git archive`, so its
+// .gitattributes export-ignore applies (uncommitted changes are not in it). Then composer validate
+// and the PSR-4 autoload in the Dockerfile's php image: PHP never runs on the host.
+const archive = "laravel.tar";
+run(`git archive --format=tar -o ${q(join(scratch, archive))} HEAD:adapters/laravel`, repo);
+const shipped = run(`tar -tf ${archive}`, scratch, true)
+  .split(/\s+/)
+  .filter((line) => line && !line.endsWith("/"));
+for (const path of ["composer.json", "src/Tideline.php", "src/TidelineServiceProvider.php"])
+  check(shipped.includes(path), `tideline/laravel: no ${path}`);
+check(
+  shipped.some((path) => path.startsWith("database/migrations/")),
+  "tideline/laravel: no migration",
+);
+for (const path of shipped)
+  check(
+    /^(src|database)\/|^(composer\.json|LICENSE)$/.test(path),
+    `tideline/laravel: ships ${path}`,
+  );
+const image = "tideline-laravel-php";
+run(`docker build -q --target php -t ${image} ${q(join(repo, "adapters/laravel"))}`, repo);
+const classes = [
+  "Tideline",
+  "TidelineServiceProvider",
+  "Pull",
+  "Push",
+  "CommandError",
+  "ProtocolError",
+  "Http\\SyncController",
+]
+  .map((c) => `\\Tideline\\Laravel\\${c}::class`)
+  .join(", ");
+const php = `require "vendor/autoload.php";
+$missing = array_filter([${classes}], fn ($c) => ! class_exists($c));
+if ($missing) { fwrite(STDERR, "not autoloaded: " . implode(", ", $missing) . "\\n"); exit(1); }
+echo "autoload ok\\n";`;
+const composer = spawnSync(
+  "docker",
+  [
+    "run",
+    "-i",
+    "--rm",
+    image,
+    "sh",
+    "-c",
+    // No composer.lock in the archive: resolved as a host app would.
+    `set -e; mkdir /pkg; cd /pkg; tar -x; composer validate --strict; composer install --no-dev --no-interaction --prefer-dist --no-progress -q; php -r '${php}'`,
+  ],
+  { input: readFileSync(join(scratch, archive)), stdio: ["pipe", "inherit", "inherit"] },
+);
+check(
+  composer.status === 0,
+  `tideline/laravel: composer validate or autoload failed (exit ${composer.status})`,
 );
 
 if (failures.length) {

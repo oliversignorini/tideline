@@ -72,7 +72,7 @@ The host app's row hook answers, per caller and row, whether the caller may see 
 
 ### Partial pull
 
-A scope too large to hold whole is held in part, per kind (D21). A pull that names `kinds` or `windows` (either may be empty) asks only for those:
+A scope too large to hold whole is held in part, per kind (D22). A pull that names `kinds` or `windows` (either may be empty) asks only for those:
 
 - **`kinds`**: every row of each kind named, as a whole pull would send it.
 - **`windows`**: `kind.window` pairs (`task.open`). A row of that kind goes in `rows` only while it is in one of the windows named for its kind. A kind in `kinds` too is sent whole.

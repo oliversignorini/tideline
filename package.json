@@ -7,7 +7,7 @@
   },
   "scripts": {
     "bootstrap": "pnpm install --frozen-lockfile && uv sync --frozen --directory adapters/django && pnpm --filter @tideline/client exec playwright-core install chromium",
-    "lint": "node scripts/release.ts check && eslint . && prettier --check . && uv run --locked --directory adapters/django ruff check . && uv run --locked --directory adapters/django ruff format --check .",
+    "lint": "node scripts/release.ts check && eslint . && prettier --check . && uv run --locked --directory adapters/django ruff check . && uv run --locked --directory adapters/django ruff format --check . && pnpm --filter @tideline/laravel lint",
     "typecheck": "pnpm -r typecheck",
     "check": "pnpm lint && pnpm typecheck",
     "test": "pnpm -r test && vitest run --dir scripts",
