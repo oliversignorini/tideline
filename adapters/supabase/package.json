@@ -1,6 +1,6 @@
 {
   "name": "@tideline/supabase",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Supabase server adapter for tideline: a change log by trigger, commands through the app's own API layer.",
   "license": "MIT",
   "repository": {

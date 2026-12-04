@@ -1,6 +1,6 @@
 [project]
 name = "tideline-django"
-version = "0.0.0"
+version = "0.1.0"
 description = "Django adapter for the tideline sync protocol."
 requires-python = ">=3.12"
 dependencies = [

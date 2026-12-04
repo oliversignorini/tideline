@@ -14,7 +14,7 @@ flowchart LR
 ## End to end
 
 1. **Changesets.** Every PR into `beta` that changes a package carries a changeset (`pnpm changeset`, one line for the changelog). Until 1.0: a protocol-breaking change bumps the minor, anything else the patch.
-2. **The version PR.** On a branch from `beta`, run `pnpm changeset version`. It moves every package and `tideline-django` (`pyproject.toml`, `uv.lock`) to the new version and writes the entry into the root `CHANGELOG.md` under `## X.Y.Z`. PR it into `beta`; never edit a version by hand.
+2. **The version PR.** On a branch from `beta` named `release/vX.Y.Z` (the changeset check skips `release/*`), run `pnpm changeset version`. It moves every package and `tideline-django` (`pyproject.toml`, `uv.lock`) to the new version and writes the entry into the root `CHANGELOG.md` under `## X.Y.Z`. PR it into `beta`; never edit a version by hand.
 3. **beta to main.** PR `beta` into `main` and merge it.
 4. **The tag.** On the merged `main` commit: `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag must be `v` plus the packages' version; the workflow refuses anything else, a commit not on `main`, packages at different versions (`node scripts/release.ts check`), and a version with no changelog entry.
 5. **The approval.** The run waits on the `release` environment. Approve it in the run's page (Review deployments). It then runs, in order, stopping at the first failure:

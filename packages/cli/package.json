@@ -1,6 +1,6 @@
 {
   "name": "@tideline/cli",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "tideline init: scaffolds the app-side glue for a Django or a Drizzle-on-Next app.",
   "license": "MIT",
   "repository": {

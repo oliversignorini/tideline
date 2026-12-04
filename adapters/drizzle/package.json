@@ -1,6 +1,6 @@
 {
   "name": "@tideline/drizzle",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Drizzle (Postgres) server adapter for tideline.",
   "license": "MIT",
   "repository": {

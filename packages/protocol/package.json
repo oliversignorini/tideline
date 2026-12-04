@@ -1,6 +1,6 @@
 {
   "name": "@tideline/protocol",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "tideline's wire protocol: types, JSON schema, reference server and conformance suite.",
   "license": "MIT",
   "repository": {
