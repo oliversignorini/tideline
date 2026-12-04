@@ -651,6 +651,8 @@ describe("a schema hash per kind", () => {
     const tasks = again.store.collection("task");
     await vi.waitFor(() => expect(tasks.read().loaded).toBe(true));
     expect(titles(tasks.read().rows)).toEqual(["task"]);
+    await again.store.load("note");
+    expect(again.store.collection("note").read().loaded).toBe(true);
     expect(titles(again.store.collection("note").read().rows)).toEqual(["note"]);
   });
 
@@ -687,7 +689,6 @@ describe("a schema hash per kind", () => {
       collections: { note: collection() },
       schemaHash: { note: "1" },
     });
-    expect(await removed.reads).toEqual([]);
     const task = removed.store.collection("task");
     task.all();
     await removed.store.load("task");
@@ -697,7 +698,7 @@ describe("a schema hash per kind", () => {
     expect(titles(removed.store.collection("note").all())).toEqual(["note"]);
   });
 
-  it("finishes a reload cut short: reopened, it pulls the kind from 0 again", async () => {
+  it("finishes a reload cut short once reopened", async () => {
     const server = twoKinds();
     await elsewhere(server, "notes.create", { id: N1, title: "note" });
     await elsewhere(server, "tasks.create", { id: T1, title: "task" });

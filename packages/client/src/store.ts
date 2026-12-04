@@ -72,8 +72,15 @@ export interface LocalStore {
   onMissing(listener: (kind: string, key: Key) => void): () => void;
   /** Called when a kind has been read from disk. Returns the unsubscribe. */
   onLoad(listener: (kind: string) => void): () => void;
-  /** Rereads the read kinds and the records from disk, for a tab that takes over writing them (D13). */
+  /** Rereads the read kinds, the records and the kinds being reloaded from disk, for a tab
+   * that takes over writing them (D13). */
   reload(): Promise<void>;
+  /** The per-kind schema hashes it holds the copy under; undefined under one hash for all. */
+  schemaHashes(): Readonly<Record<string, string>> | undefined;
+  /** Kinds cleared for a new schema hash and not pulled again yet: none is complete (D24). */
+  reloading(): string[];
+  /** Records that `kind` has been pulled again: it can be complete. */
+  reloaded(kind: string): Promise<void>;
 }
 
 const rowKey = (kind: string, id: string) => `${kind}/${id}`;
@@ -82,14 +89,18 @@ const keyString = (key: Key) =>
 const matches = (key: Key, row: Row) =>
   "id" in key ? row.id === key.id : row.data[key.field] === key.value;
 const RECORDS = "records";
+const RELOADING = "reloading";
 /** The rows an on-demand kind keeps when its definition names no `max`. */
 const DEFAULT_MAX = 1000;
 
 /**
- * Opens the store. A schemaHash other than the stored one clears every row, cursor and
- * record (the client bootstraps again) and keeps the outbox (D14); so does a change in which
- * kinds are windowed (and by which windows) or on demand. `collections` says how each kind
- * loads; a kind it leaves out is eager.
+ * Opens the store. `schemaHash` is one hash for the whole copy or one per kind (D24). A single
+ * hash other than the stored one clears every row, cursor and record (the client bootstraps
+ * again) and keeps the outbox (D14); so does a change in which kinds are windowed (and by which
+ * windows) or on demand, and a first open with per-kind hashes. Per kind, a kind whose hash
+ * changed or is new loses its rows and records and reads as reloading until sync pulls it
+ * again; a kind no longer named loses its rows. `collections` says how each kind loads; a kind
+ * it leaves out is eager.
  */
 export async function openLocalStore({
   storage,
@@ -97,7 +108,7 @@ export async function openLocalStore({
   collections = {},
 }: {
   storage: Storage;
-  schemaHash: string;
+  schemaHash: string | Readonly<Record<string, string>>;
   collections?: Collections;
 }): Promise<LocalStore> {
   // Which kinds hold less than every row: rows held under another mode are cleared like a
@@ -113,22 +124,53 @@ export async function openLocalStore({
       )
       .sort(),
   );
+  const perKind = typeof schemaHash === "string" ? undefined : { ...schemaHash };
+  const stored = await storage.get<string | Record<string, string>>("meta", "schema_hash");
+  // A per-kind store keeps its hashes as an object; a v1 store's string clears once.
+  const sameKinds = perKind !== undefined && typeof stored === "object";
   if (
-    (await storage.get<string>("meta", "schema_hash")) !== schemaHash ||
+    (sameKinds ? false : JSON.stringify(stored) !== JSON.stringify(schemaHash)) ||
     ((await storage.get<string>("meta", "load_modes")) ?? "[]") !== modes
   ) {
     await storage.write([
       { type: "clear", store: "rows" },
       { type: "clear", store: "meta" },
-      { type: "put", store: "meta", key: "schema_hash", value: schemaHash },
+      { type: "put", store: "meta", key: "schema_hash", value: perKind ?? schemaHash },
       { type: "put", store: "meta", key: "load_modes", value: modes },
     ]);
+  } else if (sameKinds) {
+    const old = stored as Record<string, string>;
+    const stale = [...new Set([...Object.keys(old), ...Object.keys(perKind)])].filter(
+      (kind) => old[kind] !== perKind[kind],
+    );
+    if (stale.length) {
+      const gone = new Set(stale);
+      const rows = (
+        await Promise.all(stale.map((k) => storage.getAll<Row>("rows", `${k}/`)))
+      ).flat();
+      const kept = ((await storage.get<SetRecord[]>("meta", RECORDS)) ?? []).filter(
+        (r) => !gone.has(r.kind),
+      );
+      const was = (await storage.get<string[]>("meta", RELOADING)) ?? [];
+      // A removed kind is only dropped; a changed or new one is pulled again.
+      const next = [...new Set([...was, ...stale])].filter((k) => Object.hasOwn(perKind, k));
+      await storage.write([
+        // A driver that ignores the prefix returns other kinds too: keep them.
+        ...rows
+          .filter((r) => gone.has(r.kind))
+          .map((r): StorageOp => ({ type: "delete", store: "rows", key: rowKey(r.kind, r.id) })),
+        { type: "put", store: "meta", key: RECORDS, value: kept },
+        { type: "put", store: "meta", key: RELOADING, value: next },
+        { type: "put", store: "meta", key: "schema_hash", value: perKind },
+      ]);
+    }
   }
   const loadOf = (kind: string): Load =>
     (Object.hasOwn(collections, kind) && collections[kind]!.load) || {};
   const onDemand = (kind: string) => loadOf(kind).mode === "on_demand";
 
   let records = (await storage.get<SetRecord[]>("meta", RECORDS)) ?? [];
+  let reloading = new Set((await storage.get<string[]>("meta", RELOADING)) ?? []);
   /** Until the sync loop says otherwise, every kind is bootstrapped (a store used alone). */
   let bootstrapped: Set<string> | undefined;
 
@@ -326,6 +368,7 @@ export async function openLocalStore({
     complete: (kind) =>
       kindOf(kind).state === "loaded" &&
       !onDemand(kind) &&
+      !reloading.has(kind) &&
       (bootstrapped === undefined || bootstrapped.has(kind)),
 
     setComplete(next) {
@@ -395,9 +438,20 @@ export async function openLocalStore({
 
     async reload() {
       records = (await storage.get<SetRecord[]>("meta", RECORDS)) ?? [];
+      reloading = new Set((await storage.get<string[]>("meta", RELOADING)) ?? []);
       const read = [...kinds].filter(([, entry]) => entry.state !== "unloaded");
       await Promise.all(read.map(([kind]) => load(kind, true)));
       changed(kinds.keys());
+    },
+
+    schemaHashes: () => perKind,
+
+    reloading: () => [...reloading],
+
+    async reloaded(kind) {
+      if (!reloading.delete(kind)) return;
+      await storage.write([{ type: "put", store: "meta", key: RELOADING, value: [...reloading] }]);
+      changed([kind]);
     },
   };
   return store;

@@ -103,6 +103,8 @@ interface Cursor {
   epoch?: string;
   rows: RowRef[];
   streams: Stream[];
+  /** The per-kind schema hashes its streams were planned under (D24). */
+  hashes?: Record<string, string>;
 }
 
 const BY_STATUS: Record<number, string> = {
@@ -118,6 +120,11 @@ const stops = (e: unknown) =>
 
 const cursorKey = (scope: Scope) => `cursor:${scope}`;
 const rowKey = ({ kind, id }: RowRef) => `${kind}/${id}`;
+/** The kind a token asks for: `task.open` is a window of `task`. */
+const kindOfToken = (token: string) => token.split(".")[0]!;
+/** Whether a stream pulls `kind`'s rows. */
+const covers = (stream: Stream, kind: string) =>
+  stream.tokens === null || stream.tokens.some((t) => kindOfToken(t) === kind);
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
 /** How often each scope is pulled while the stream is down (docs/protocol.md, "Stream"). */
@@ -229,9 +236,10 @@ export async function openSync({
 
   /** The streams a scope needs: kept where it has them, a new one per group it lacks. */
   function plan(streams: Stream[]): Stream[] {
+    // Beside the whole stream, a stream per kind being pulled again after a schema change.
     if (whole)
-      return streams.length === 1 && streams[0]!.tokens === null
-        ? streams
+      return streams.some((s) => s.tokens === null)
+        ? streams.filter((s) => s.tokens === null || s.tokens.length)
         : [{ tokens: null, seq: 0, done: false }];
     // shortcut: a kind no longer asked for keeps its rows until the schema hash changes (D14).
     const asked = new Set([...groups.flat(), ...onDemand]);
@@ -250,38 +258,68 @@ export async function openSync({
   }
 
   const cursors = new Map<Scope, Cursor>();
-  for (const scope of scopes) {
-    const stored = await storage.get<Cursor & { seq?: number }>("meta", cursorKey(scope));
-    // A cursor from before partial sync: one whole stream.
-    const streams =
-      stored?.streams ?? (stored ? [{ tokens: null, seq: stored.seq ?? 0, done: true }] : []);
-    cursors.set(scope, { epoch: stored?.epoch, rows: stored?.rows ?? [], streams: plan(streams) });
-  }
   const lowest = (cursor: Cursor) => Math.min(...cursor.streams.map((s) => s.seq));
   const saveCursor = (scope: Scope, cursor: Cursor) => {
     cursors.set(scope, cursor);
     return storage.write([{ type: "put", store: "meta", key: cursorKey(scope), value: cursor }]);
   };
+  const hashes = store.schemaHashes();
+  for (const scope of scopes) {
+    const stored = await storage.get<Cursor & { seq?: number }>("meta", cursorKey(scope));
+    // A cursor from before partial sync: one whole stream.
+    let streams =
+      stored?.streams ?? (stored ? [{ tokens: null, seq: stored.seq ?? 0, done: true }] : []);
+    let rows = stored?.rows ?? [];
+    // A kind whose schema hash changed since this cursor was planned starts again from 0 in a
+    // stream of its own; the other kinds keep their place (D24).
+    const was = stored?.hashes ?? hashes ?? {};
+    const stale = new Set(
+      [...Object.keys(was), ...Object.keys(hashes ?? {})].filter((k) => was[k] !== hashes?.[k]),
+    );
+    if (stored && stale.size) {
+      streams = streams.map((s) =>
+        s.tokens ? { ...s, tokens: s.tokens.filter((t) => !stale.has(kindOfToken(t))) } : s,
+      );
+      const again = [...stale].filter((k) => Object.hasOwn(hashes!, k));
+      if (whole && again.length) streams.push({ tokens: again, seq: 0, done: false });
+      rows = rows.filter((r) => !stale.has(r.kind));
+    }
+    const cursor: Cursor = { epoch: stored?.epoch, rows, streams: plan(streams), hashes };
+    cursors.set(scope, cursor);
+    if (stored && stale.size) await saveCursor(scope, cursor);
+  }
 
   /** Tells the store which kinds have bootstrapped in every scope. */
-  function updateComplete() {
+  async function updateComplete() {
+    // A kind pulled again after a schema change is back once no scope is still bootstrapping
+    // it and some stream that asks for it has caught up (or none asks for it at all).
+    for (const kind of store.reloading()) {
+      const back = [...scopes].every((scope) => {
+        const { streams } = cursors.get(scope)!;
+        return (
+          !streams.some((s) => !s.done && s.tokens?.some((t) => kindOfToken(t) === kind)) &&
+          (streams.some((s) => s.done && covers(s, kind)) || !streams.some((s) => covers(s, kind)))
+        );
+      });
+      if (back) await store.reloaded(kind);
+    }
     if (!collections) return;
     // A whole scope holds kinds the definitions leave out too: all of them, once caught up.
-    if (whole && [...scopes].every((scope) => cursors.get(scope)!.streams[0]!.done))
+    if (
+      whole &&
+      [...scopes].every((scope) => cursors.get(scope)!.streams.find((s) => !s.tokens)?.done)
+    )
       return store.setComplete("all");
-    const kinds = Object.keys(collections).filter((kind) => {
-      if (onDemand.has(kind)) return false;
-      return [...scopes].every((scope) =>
-        cursors
-          .get(scope)!
-          .streams.some(
-            (s) => s.done && (s.tokens === null || s.tokens.some((t) => t.split(".")[0] === kind)),
-          ),
-      );
-    });
+    const kinds = Object.keys(collections).filter(
+      (kind) =>
+        !onDemand.has(kind) &&
+        [...scopes].every((scope) =>
+          cursors.get(scope)!.streams.some((s) => s.done && covers(s, kind)),
+        ),
+    );
     store.setComplete(kinds);
   }
-  updateComplete();
+  await updateComplete();
 
   // On-demand keys a read asked for, by kind and key; fetched after the round's pulls.
   const wanted = new Map<string, { kind: string; key: Key }>();
@@ -418,7 +456,7 @@ export async function openSync({
       : cursor.streams.map((s, i) => (i === index ? moved : s));
     // shortcut: the held list is rewritten on every page; key it per row if scopes grow past
     // a few thousand rows.
-    const next: Cursor = { epoch: page.epoch, rows: [...held.values()], streams };
+    const next: Cursor = { ...cursor, epoch: page.epoch, rows: [...held.values()], streams };
 
     // Rows before the cursor: a crash between the two writes only pulls the page again.
     // Server rows and the rebuilt view land in one tick, so nothing shows a command twice.
@@ -436,7 +474,7 @@ export async function openSync({
     );
     const gone = new Set(evicted.flat().map(rowKey));
     await saveCursor(scope, { ...next, rows: next.rows.filter((r) => !gone.has(rowKey(r))) });
-    updateComplete();
+    await updateComplete();
     if (!reset && page.has_more && page.seq <= stream.seq)
       throw new SyncError(200, "internal_error", "Pull said has_more but did not advance.");
     return { more: page.has_more, reset };
@@ -454,7 +492,10 @@ export async function openSync({
     if (closed || cursor.streams.length < 2 || !cursor.streams.every((s) => s.done)) return;
     // Caught up together: one stream from the lowest place, which only sends some rows again.
     const joined: Stream = {
-      tokens: cursor.streams.flatMap((s) => s.tokens ?? []),
+      // A whole stream joined by a kind pulled again stays whole.
+      tokens: cursor.streams.some((s) => !s.tokens)
+        ? null
+        : cursor.streams.flatMap((s) => s.tokens ?? []),
       seq: lowest(cursor),
       done: true,
     };
@@ -565,7 +606,7 @@ export async function openSync({
     cursors.delete(scope);
     await storage.write([{ type: "delete", store: "meta", key: cursorKey(scope) }]);
     await store.clearRecords();
-    updateComplete();
+    await updateComplete();
     await settle((q) =>
       reject(
         q,

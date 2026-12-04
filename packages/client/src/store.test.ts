@@ -1,14 +1,8 @@
 import type { Row } from "@tideline/protocol";
 import { describe, expect, it, vi } from "vitest";
 
-import { openLocalStore, type LocalStore } from "./index";
+import { openLocalStore } from "./index";
 import { drivers } from "./test-fixture/drivers";
-
-/** Waits until each kind is read from disk: the store reads a kind on first use. */
-const loaded = (store: LocalStore, ...kinds: string[]) =>
-  Promise.all(
-    kinds.map((kind) => vi.waitFor(() => expect(store.collection(kind).read().loaded).toBe(true))),
-  );
 
 let dbCount = 0;
 const freshName = () => `tideline-test-${++dbCount}`;
@@ -24,7 +18,8 @@ describe.each(drivers)("local store on $name", (driver) => {
   async function open(name: string, schemaHash: string | Record<string, string> = "h1") {
     const storage = await driver.open(name);
     const store = await openLocalStore({ storage, schemaHash });
-    await loaded(store, "note", "task");
+    // Read from disk; a kind reloading for a new hash is never loaded without sync.
+    await Promise.all([store.load("note"), store.load("task")]);
     return { storage, store };
   }
 
@@ -105,6 +100,9 @@ describe.each(drivers)("local store on $name", (driver) => {
     const second = await open(name, { note: "2", task: "1" });
     expect(second.store.collection("note").all()).toEqual([]);
     expect(second.store.collection("task").all()).toEqual([task]);
+    expect(second.store.reloading()).toEqual(["note"]);
+    expect(second.store.collection("note").read().loaded).toBe(false);
+    expect(second.store.collection("task").read().loaded).toBe(true);
     second.storage.close();
   });
 

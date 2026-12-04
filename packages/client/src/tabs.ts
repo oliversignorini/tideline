@@ -102,7 +102,8 @@ export async function openClient({
   storage: given,
 }: {
   name: string;
-  schemaHash: string;
+  /** One hash for the whole copy, or one per kind so a change reloads only that kind (D24). */
+  schemaHash: string | Readonly<Record<string, string>>;
   collections: Collections;
   appliers: Record<string, AnyApplier>;
   url: string;
@@ -184,6 +185,10 @@ export async function openClient({
     },
     async clearRecords() {
       await base.clearRecords();
+      if (leading) post({ type: "records" });
+    },
+    async reloaded(kind) {
+      await base.reloaded(kind);
       if (leading) post({ type: "records" });
     },
   };
@@ -320,7 +325,7 @@ export async function openClient({
       }
       if (message.type === "rows") void base.write({ put: message.put, delete: message.delete });
       if (message.type === "complete") base.setComplete(message.kinds);
-      // The leader wrote its records (and any eviction) to disk.
+      // The leader wrote its records (and any eviction), or a kind it pulled again, to disk.
       if (message.type === "records") void base.reload();
       if (message.type === "outbox") {
         // Keep this tab's own commands the leader hasn't taken yet.
