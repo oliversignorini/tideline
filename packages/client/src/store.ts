@@ -376,6 +376,7 @@ export async function openLocalStore({
           ];
         }
       }
+      for (const [k, ask] of asked) if (covered(ask.kind, ask.key)) asked.delete(k);
       const saved = storage.write([{ type: "put", store: "meta", key: RECORDS, value: records }]);
       const refs = dropped.map(({ kind: k, id, version }) => ({ kind: k, id, version }));
       await Promise.all([saved, refs.length ? store.write({ delete: refs }) : undefined]);

@@ -39,7 +39,8 @@ export interface Client {
   /**
    * Starts loading `kind`, or the set `key` names, and resolves once it is on hand: for a
    * hover or a route change. A later read of it sends nothing. Rejects when the syncing tab's
-   * next round fails; that tab retries the load on its backoff.
+   * next round fails (the load is retried on the backoff) or the server refuses the key, and
+   * at once for an on-demand kind without a key, which never loads.
    */
   prefetch(kind: string, key?: Key): Promise<void>;
   /** Whether this tab is the one syncing. */
@@ -437,6 +438,8 @@ export async function openClient({
       return () => statusListeners.delete(listener);
     },
     prefetch(kind, key) {
+      if (!key && collections[kind]?.load?.mode === "on_demand")
+        return Promise.reject(new Error(`An on-demand kind loads by key: give "${kind}" one.`));
       const collection = store.collection(kind);
       const before = lastError;
       return new Promise<void>((resolve, reject) => {

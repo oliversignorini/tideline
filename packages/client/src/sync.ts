@@ -290,6 +290,8 @@ export async function openSync({
   const wanted = new Map<string, { kind: string; key: Key }>();
   // Keys the server answered 400: never asked again while this loop runs.
   const refused = new Set<string>();
+  // The 400 for a key refused in this fetch, thrown once the rest of the batch is in.
+  let refusal: SyncError | undefined;
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let res: Response;
     try {
@@ -466,6 +468,7 @@ export async function openSync({
 
   /** Fetches the keys reads asked for, in every scope, then records them as held in full. */
   async function fetchWanted() {
+    refusal = undefined;
     const asked = [...wanted];
     if (!asked.length) return;
     // A key is held in full only once some scope the client still reads has answered it.
@@ -526,6 +529,10 @@ export async function openSync({
         });
     }
     for (const [k] of asked) wanted.delete(k);
+    // Failing the round tells whoever waits on the refused key (prefetch); a 400 isn't retried.
+    const failed = refusal;
+    refusal = undefined;
+    if (failed) throw failed;
   }
 
   /**
@@ -550,6 +557,7 @@ export async function openSync({
         console.error(error);
         wanted.delete(keys[0]![0]);
         refused.add(keys[0]![0]);
+        refusal = error;
         return { epoch: cursors.get(scope)!.epoch!, rows: [] };
       }
       const half = Math.ceil(keys.length / 2);
