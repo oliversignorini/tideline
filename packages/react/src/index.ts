@@ -28,6 +28,9 @@ export interface TypedRead<Kind extends string, Data> {
 const SERVER_READ = { loaded: false, rows: [] };
 const SERVER_STATUS = { online: false, pending: 0, error: undefined };
 
+/** Each prefetch promise that rejected, and why, for a suspended render to throw. */
+const failed = new WeakMap<Promise<void>, unknown>();
+
 /**
  * Makes the Provider and hooks for one app from its definitions: the same `collections` and
  * `appliers` it opens the client with, so a collection's rows and a command's args are typed.
@@ -72,8 +75,14 @@ export function createTideline<
       () => SERVER_READ,
     ) as TypedRead<Kind, DataOf<C, Kind>>;
     // A failed load settles the promise too: React renders again and, still not loaded, waits
-    // for the retry.
-    if (options?.suspend && !read.loaded) throw client.prefetch(kind, key);
+    // for the retry's promise. A refused set keeps its one rejected promise: its error goes to
+    // the error boundary.
+    if (options?.suspend && !read.loaded) {
+      const loading = client.prefetch(kind, key);
+      if (failed.has(loading)) throw failed.get(loading);
+      loading.catch((error: unknown) => failed.set(loading, error));
+      throw loading;
+    }
     return read;
   }
 
