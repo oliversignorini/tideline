@@ -1,5 +1,5 @@
-// openClient off the browser: an Expo app's client on the SQLite driver, where React Native
-// has neither Web Locks nor BroadcastChannel.
+// openClient without Web Locks: an Expo app on the SQLite driver leads alone, as React Native
+// has neither Web Locks nor BroadcastChannel; a browser page without them refuses to open.
 import { createDemoServer } from "@tideline/protocol/demo";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -46,4 +46,20 @@ it("syncs through the SQLite driver with no Web Locks or BroadcastChannel", asyn
   // On disk in SQLite, not only in memory.
   expect(await storage.get("rows", "note/n1")).toMatchObject({ data: { title: "from the phone" } });
   client.close();
+});
+
+it("refuses to open in a browser without Web Locks rather than run two leaders", async () => {
+  // What a browser shows a page on plain http off localhost: no navigator.locks.
+  vi.stubGlobal("navigator", { onLine: true });
+  vi.stubGlobal("isSecureContext", false);
+  await expect(
+    openClient({
+      name: "client-insecure",
+      schemaHash: "1",
+      url: "http://tideline.test",
+      scopes: ["a"],
+      collections,
+      appliers,
+    }),
+  ).rejects.toThrow(/Web Locks.*secure context/);
 });
