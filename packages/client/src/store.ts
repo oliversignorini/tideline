@@ -85,8 +85,9 @@ const DEFAULT_MAX = 1000;
 
 /**
  * Opens the store. A schemaHash other than the stored one clears every row, cursor and
- * record (the client bootstraps again) and keeps the outbox (D14). `collections` says how
- * each kind loads; a kind it leaves out is eager.
+ * record (the client bootstraps again) and keeps the outbox (D14); so does a change in which
+ * kinds are windowed (and by which windows) or on demand. `collections` says how each kind
+ * loads; a kind it leaves out is eager.
  */
 export async function openLocalStore({
   storage,
@@ -97,11 +98,28 @@ export async function openLocalStore({
   schemaHash: string;
   collections?: Collections;
 }): Promise<LocalStore> {
-  if ((await storage.get<string>("meta", "schema_hash")) !== schemaHash) {
+  // Which kinds hold less than every row: rows held under another mode are cleared like a
+  // new schema, since no pull says which of them the new mode leaves out.
+  const modes = JSON.stringify(
+    Object.entries(collections)
+      .flatMap(([kind, { load }]) =>
+        load?.mode === "windowed"
+          ? [[kind, load.mode, [...load.windows].sort()]]
+          : load?.mode === "on_demand"
+            ? [[kind, load.mode]]
+            : [],
+      )
+      .sort(),
+  );
+  if (
+    (await storage.get<string>("meta", "schema_hash")) !== schemaHash ||
+    ((await storage.get<string>("meta", "load_modes")) ?? "[]") !== modes
+  ) {
     await storage.write([
       { type: "clear", store: "rows" },
       { type: "clear", store: "meta" },
       { type: "put", store: "meta", key: "schema_hash", value: schemaHash },
+      { type: "put", store: "meta", key: "load_modes", value: modes },
     ]);
   }
   const loadOf = (kind: string): Load =>
@@ -229,6 +247,10 @@ export async function openLocalStore({
           if (cached) return cached;
           const onDisk = entry.state === "loaded";
           let loaded = onDisk && store.complete(kind);
+          // A windowed kind can't tell a key outside its windows from one that isn't there:
+          // only a row it holds by id is known.
+          if (key && loadOf(kind).mode === "windowed")
+            loaded &&= "id" in key && rows.some((r) => r.id === key.id);
           if (onDemand(kind)) {
             loaded = !!key && covered(kind, key) && onDisk;
             // A set no record holds is fetched; a row by id waits for the disk first.

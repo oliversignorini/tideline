@@ -229,7 +229,7 @@ When the stream is down, the client polls each scope (pull every 30 seconds) and
 
 ## Fetch
 
-`POST {base}/fetch` reads rows of a scope by key, for a kind held on demand: at most 100 keys in one request, or `400 invalid_request`.
+`POST {base}/fetch` reads rows of a scope by key, for a kind held on demand: at least one key and at most 100 in one request, or `400 invalid_request`.
 
 ```json FetchRequest
 {
@@ -324,9 +324,10 @@ How the browser core holds a partial scope. Nothing here is on the wire, but eve
 
 - **Held on disk, not in memory.** A kind's rows are read from disk the first time something reads or subscribes to it. Until then a read reports "not loaded", never "empty"; then it updates like any other change.
 - **Bootstrap in order.** Eager and windowed kinds carry a priority. A scope bootstraps its first priority group, from `since=0` until `has_more` is false, and that group reads as loaded while the next ones arrive in pulls of their own. A group joins the others once caught up.
-- **What is held in full.** The client records on disk each set it holds completely: a kind or a window once its group has caught up, an on-demand key once fetched in every scope it syncs. A read answered by a complete set sends no request; one that is not starts a fetch and reports "not loaded" until it lands. The record survives a reload and goes with a reset or a `403`.
+- **What is held in full.** The client records on disk each set it holds completely: a kind or a window once its group has caught up, an on-demand key once fetched in every scope it syncs. A read answered by a complete set sends no request; one that is not starts a fetch and reports "not loaded" until it lands. The record survives a reload and goes with a reset or a `403`; a reset drops the on-demand rows with it, and a read fetches them again. A key is recorded only once some scope the client still syncs has answered it. A windowed kind cannot tell a key outside its windows from one that is not there, so a read by key reports loaded only for a row it holds by id.
+- **A changed mode.** A kind whose mode or windows change starts again: the client clears its copy as for a new schema hash (D14) and bootstraps, since no pull says which held rows the new mode leaves out.
 - **Its own rows.** A row of an on-demand kind that a pending command of this client shows is kept when the pull brings it, and recorded by its id, so a row the client made doesn't vanish once synced.
-- **Bounded.** An on-demand kind keeps at most a set number of rows (the browser core: `max`, 1000 unless the app names one): past it, the sets fetched longest ago are dropped, with every row no other set holds.
+- **Bounded.** An on-demand kind keeps at most a set number of rows (the browser core: `max`, 1000 unless the app names one): past it, the sets fetched longest ago are dropped, with every row no other set holds. The bound holds as pulled rows join a followed set too.
 - **Commands on rows not held** still go: an applier that throws because it read a row the client does not hold queues the command with no local effect, and the server decides.
 
 ## Conformance

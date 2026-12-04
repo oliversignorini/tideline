@@ -25,6 +25,7 @@ it.skipIf(!supabase)("passes the full conformance suite", { timeout: 480_000 }, 
   const users = await seed(supabase!);
   demo = await serveNextDemo(supabase!);
   // Per-row visibility (#48) is not in this adapter yet: #90 drops this skip.
+  // Partial sync (#50) neither: #101 drops its skip.
   const results = await runConformance(demo.url, {
     skip: [...VISIBILITY_CHECKS, ...PARTIAL_CHECKS],
     authA: users.ann,

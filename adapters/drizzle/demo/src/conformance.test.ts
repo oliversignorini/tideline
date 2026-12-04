@@ -12,6 +12,7 @@ afterAll(() => demo?.close());
 it("passes the full conformance suite", { timeout: 240_000 }, async () => {
   demo = await serveNextDemo();
   // Per-row visibility (#48) is not in this adapter yet: #89 drops this skip.
+  // Partial sync (#50) neither: #100 drops its skip.
   const results = await runConformance(demo.url, {
     skip: [...VISIBILITY_CHECKS, ...PARTIAL_CHECKS],
   });

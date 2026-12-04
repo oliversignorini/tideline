@@ -379,9 +379,12 @@ export async function openSync({
     const held = new Map(reset ? [] : cursor.rows.map((r) => [rowKey(r), r]));
     // An on-demand kind keeps what it holds, what a set it fetched covers and what a pending
     // command shows; the rest of its changes are dropped (docs/protocol.md, "Partial pull").
+    // A reset drops its records, so it keeps none of its rows: reads fetch them again.
     const adopted: RowRef[] = [];
     const rows = page.rows.filter((row) => {
-      if (!onDemand.has(row.kind) || held.has(rowKey(row)) || store.covers(row)) return true;
+      if (!onDemand.has(row.kind)) return true;
+      if (reset) return false;
+      if (held.has(rowKey(row)) || store.covers(row)) return true;
       if (!store.pending(row.kind, row.id)) return false;
       adopted.push(row);
       return true;
@@ -412,9 +415,9 @@ export async function openSync({
     const wrote = store.write({ put: rows, delete: [...page.deleted, ...dropped] });
     const acked = settle((q) => acknowledge(q, scope, reset ? Infinity : lowest(next)));
     await Promise.all([wrote, acked, reset && store.clearRecords()]);
-    // A set adopted past the kind's bound pushes older rows out: they are no longer held.
+    // Rows past an on-demand kind's bound, adopted or joining a set, push older sets out.
     const evicted = await Promise.all(
-      [...new Set(adopted.map((r) => r.kind))].map((kind) =>
+      [...new Set(rows.filter((r) => onDemand.has(r.kind)).map((r) => r.kind))].map((kind) =>
         store.addRecords(
           kind,
           adopted.filter((r) => r.kind === kind).map(({ id }) => ({ id })),
@@ -452,6 +455,8 @@ export async function openSync({
   async function fetchWanted() {
     const asked = [...wanted];
     if (!asked.length) return;
+    // A key is held in full only once some scope the client still reads has answered it.
+    let answeredAny = false;
     for (const scope of [...scopes]) {
       // Followed first: from here on every pull names these kinds, so what is fetched stays
       // current (docs/protocol.md, "Fetch").
@@ -487,12 +492,13 @@ export async function openSync({
           await store.write({ put: fresh });
           await saveCursor(scope, { ...cursor, rows: [...held.values()] });
         }
+        answeredAny = true;
       } catch (error) {
         if (!(error instanceof SyncError && error.code === "scope_forbidden")) throw error;
         await forbid(scope);
       }
     }
-    const answered = asked.filter(([k]) => !refused.has(k));
+    const answered = answeredAny ? asked.filter(([k]) => !refused.has(k)) : [];
     for (const kind of new Set(answered.map(([, w]) => w.kind))) {
       const evicted = await store.addRecords(
         kind,

@@ -75,7 +75,7 @@ def test_the_whole_suite_passes(demo: str) -> None:
         [node, "packages/protocol/src/bin/conformance.ts", demo],
         cwd=REPO,
         # Per-row visibility (#48) and partial sync (#50) are not in this adapter yet: their
-        # follow-ups (#88 for visibility) drop these skips.
+        # follow-ups (#88 for visibility, #99 for partial sync) drop these skips.
         env={
             **os.environ,
             "TIDELINE_SKIP_CHECKS": "filtered pull,revoked row,granted row,unseen row write,"
