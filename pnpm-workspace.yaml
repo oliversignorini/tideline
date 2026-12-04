@@ -2,6 +2,7 @@ packages:
   - "packages/*"
   - "adapters/drizzle"
   - "adapters/drizzle/demo"
+  - "adapters/laravel"
   - "adapters/supabase"
   - "adapters/supabase/demo"
   - "demo"
