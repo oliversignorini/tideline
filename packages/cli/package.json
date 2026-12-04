@@ -1,0 +1,50 @@
+{
+  "name": "@tideline/cli",
+  "version": "0.1.0",
+  "description": "tideline init: scaffolds the app-side glue for a Django or a Drizzle-on-Next app.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oliversignorini/tideline.git",
+    "directory": "packages/cli"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "tideline": "./src/bin/tideline.ts"
+  },
+  "exports": "./src/init.ts",
+  "files": [
+    "dist",
+    "templates/django",
+    "templates/drizzle",
+    "templates/web"
+  ],
+  "publishConfig": {
+    "bin": {
+      "tideline": "./dist/bin/tideline.js"
+    },
+    "exports": {
+      ".": {
+        "types": "./dist/init.d.ts",
+        "default": "./dist/init.js"
+      }
+    },
+    "types": "./dist/init.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc && tsc -p templates",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@tideline/client": "workspace:*",
+    "@tideline/drizzle": "workspace:*",
+    "@tideline/react": "workspace:*",
+    "@types/react": "^19.3.3",
+    "drizzle-orm": "^0.45.4",
+    "react": "^19.3.1"
+  }
+}

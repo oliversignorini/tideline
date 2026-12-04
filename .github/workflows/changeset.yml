@@ -1,0 +1,27 @@
+# Tideline's own (not synced from dotfiles): a pull request into beta that changes a
+# package must add a changeset (`.changeset/README.md`). Docs-only and test-only
+# changes are exempt; the release PR (beta -> main) consumes the changesets, so it
+# is not checked, and neither is the version PR (a `release/*` branch). Same self-hosted box as orca-checks.yml.
+name: changeset
+on:
+  pull_request:
+    branches: [beta]
+
+concurrency: { group: "changeset-${{ github.ref }}", cancel-in-progress: true }
+
+permissions:
+  contents: read
+
+jobs:
+  changeset:
+    # The version PR (branch release/*) consumes the changesets, so it adds none.
+    if: github.actor != 'dependabot[bot]' && !startsWith(github.head_ref, 'release/')
+    runs-on: [self-hosted, ollie-vps]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: A package change carries a changeset
+        run: node scripts/release.ts needs-changeset "origin/${{ github.base_ref }}"

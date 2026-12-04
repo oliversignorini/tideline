@@ -1,0 +1,521 @@
+// The sync loop (docs/protocol.md, "The outbox" and "Errors"): per scope, push the queued
+// and sent commands, then pull until caught up, then rebuild the view. Runs on open, when the
+// network comes back, when a command is queued (D1), on `sync()`, on a stream event past its
+// place, and again with backoff after a failure.
+import {
+  MAX_PUSH_BYTES,
+  MAX_PUSH_COMMANDS,
+  PROTOCOL_HEADER,
+  PROTOCOL_VERSION,
+  type ErrorResponse,
+  type PullResponse,
+  type PushResponse,
+  type RowRef,
+  type Scope,
+  type StreamEvent,
+} from "@tideline/protocol";
+
+import type { Commands } from "./commands.ts";
+import { acknowledge, applyReceipts, markSent, reject, sendable, type Outbox } from "./outbox.ts";
+import type { Storage } from "./storage.ts";
+import type { LocalStore } from "./store.ts";
+
+export interface Network {
+  online(): boolean;
+  /** Calls back when the network may have come or gone. Returns the unsubscribe. */
+  subscribe(onChange: () => void): () => void;
+}
+
+/** The browser's: `navigator.onLine` and the window's `online` and `offline` events. */
+export const browserNetwork: Network = {
+  online: () => globalThis.navigator?.onLine ?? true,
+  subscribe(onChange) {
+    for (const type of ["online", "offline"]) globalThis.addEventListener?.(type, onChange);
+    return () => {
+      for (const type of ["online", "offline"]) globalThis.removeEventListener?.(type, onChange);
+    };
+  },
+};
+
+/** A request that failed as a whole: `code` from the error body, or `network` when none came back. */
+export class SyncError extends Error {
+  readonly status: number;
+  readonly code: string;
+  /** On `protocol_mismatch`: the protocol versions the server speaks. */
+  readonly supported?: number[];
+  constructor(status: number, code: string, message?: string, supported?: number[]) {
+    super(message ?? code);
+    this.status = status;
+    this.code = code;
+    if (supported) this.supported = supported;
+  }
+}
+
+export interface SyncStatus {
+  online: boolean;
+  /** Commands the server has not answered yet: queued or sent. */
+  pending: number;
+  /** Why the last round failed; undefined once one succeeds. */
+  error: unknown;
+  /** Set when the server speaks none of this client's protocol versions: syncing has stopped
+   * until the app is updated (or the server is). `supported`: the versions the server speaks. */
+  protocolMismatch?: { supported: number[] };
+}
+
+/** Only a 426 with the protocol_mismatch body: a proxy's bare 426, or the code on another status, is retried. */
+const isMismatch = (error: unknown): error is SyncError =>
+  error instanceof SyncError && error.status === 426 && error.code === "protocol_mismatch";
+
+/** The status `error` reads as: `protocolMismatch` when the server refused our protocol. */
+export const statusOf = (online: boolean, pending: number, error: unknown): SyncStatus =>
+  isMismatch(error)
+    ? { online, pending, error, protocolMismatch: { supported: error.supported ?? [] } }
+    : { online, pending, error };
+
+export interface Sync {
+  /** Pushes, then pulls every scope until caught up. Offline it does nothing. Rejects with a
+   * SyncError if a round fails; a retry is already scheduled unless it was a 401, a 426 or every failing scope got a 400. */
+  sync(): Promise<void>;
+  /** The same object until it changes, so it can back `useSyncExternalStore`. */
+  status(): SyncStatus;
+  /** Called when the status changes. Returns the unsubscribe. */
+  subscribe(listener: () => void): () => void;
+  /** Stops listening and retrying. */
+  close(): void;
+}
+
+/** Where a scope is: send `seq` and `epoch` back. `rows` are the rows it holds, so a reset
+ * or a 403 can drop them. */
+interface Cursor {
+  seq: number;
+  epoch: string;
+  rows: RowRef[];
+}
+
+const BY_STATUS: Record<number, string> = {
+  400: "invalid_request",
+  401: "unauthenticated",
+  403: "scope_forbidden",
+  413: "batch_too_large",
+};
+
+/** Failures that stop syncing until the app opens a new loop: retrying asks the same again. */
+const stops = (e: unknown) =>
+  isMismatch(e) || (e instanceof SyncError && e.code === "unauthenticated");
+
+const cursorKey = (scope: Scope) => `cursor:${scope}`;
+const rowKey = ({ kind, id }: RowRef) => `${kind}/${id}`;
+const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** How often each scope is pulled while the stream is down (docs/protocol.md, "Stream"). */
+const POLL_MS = 30_000;
+
+/** A queued command waits this long for others to join its push. */
+const PUSH_DELAY_MS = 50;
+
+/** A stream silent this long is dead: the server pings at least every 30 seconds. */
+const IDLE_MS = 45_000;
+
+/** The `seq` events in a server-sent events body. A malformed one is dropped, not fatal.
+ * Ends when nothing, not even a ping, arrives for IDLE_MS. */
+async function* seqEvents(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): AsyncGenerator<StreamEvent> {
+  const reader = body.getReader();
+  // Abort may not reach a body that is already flowing; cancelling the reader always does.
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", cancel);
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let cr = ""; // a trailing \r waits for the next chunk: it may be half of \r\n
+  try {
+    for (;;) {
+      clearTimeout(idle);
+      idle = setTimeout(cancel, IDLE_MS);
+      const { done, value } = await reader.read();
+      if (done) return;
+      const text = cr + decoder.decode(value, { stream: true });
+      cr = text.endsWith("\r") ? "\r" : "";
+      buffer += text.slice(0, text.length - cr.length).replace(/\r\n?/g, "\n");
+      let end: number;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const lines = buffer.slice(0, end).split("\n");
+        buffer = buffer.slice(end + 2);
+        const field = (name: string) =>
+          lines.filter((l) => l.startsWith(`${name}:`)).map((l) => l.slice(name.length + 1).trim());
+        if (field("event")[0] !== "seq") continue;
+        try {
+          const e = JSON.parse(field("data").join("\n")) as StreamEvent;
+          if (typeof e.scope === "string" && Number.isInteger(e.seq) && typeof e.epoch === "string")
+            yield e;
+        } catch {
+          // Dropped: a later event says everything this one did.
+        }
+      }
+    }
+  } finally {
+    clearTimeout(idle);
+    cancel();
+  }
+}
+
+/** Backoff after `attempt` failures in a row: 1s doubling to 30s, less up to half at random. */
+export const retryDelay = (attempt: number) =>
+  Math.min(30_000, 1000 * 2 ** attempt) * (1 - Math.random() / 2);
+
+export async function openSync({
+  url,
+  scopes: scopeList,
+  headers = {},
+  storage,
+  store,
+  outbox,
+  commands,
+  fetch = (input, init) => globalThis.fetch(input, init),
+  network = browserNetwork,
+  live = true,
+}: {
+  /** The base URL the adapter's three routes sit under. */
+  url: string;
+  scopes: Scope[];
+  /** Sent with every request, for the host app's own authentication. */
+  headers?: Record<string, string>;
+  storage: Storage;
+  store: LocalStore;
+  outbox: Outbox;
+  commands: Commands;
+  fetch?: typeof globalThis.fetch;
+  network?: Network;
+  /** Listen for other clients' changes: the stream, or polling while it is down. Default true. */
+  live?: boolean;
+}): Promise<Sync> {
+  const base = url.replace(/\/$/, "");
+  const scopes = new Set(scopeList);
+  const cursors = new Map<Scope, Cursor>();
+  for (const scope of scopes) {
+    const cursor = await storage.get<Cursor>("meta", cursorKey(scope));
+    if (cursor) cursors.set(scope, cursor);
+  }
+
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetch(`${base}${path}`, {
+        ...init,
+        headers: { ...headers, ...init.headers, [PROTOCOL_HEADER]: `${PROTOCOL_VERSION}` },
+      });
+    } catch (error) {
+      throw new SyncError(0, "network", String(error));
+    }
+    if (res.ok) return (await res.json()) as T;
+    const body = (await res.json().catch(() => undefined)) as ErrorResponse | undefined;
+    // The status decides; a proxy or a login page may answer without the error body. A 426 stops
+    // only with the protocol_mismatch body: a proxy may send a bare one. Any other failure is
+    // retried like a 500.
+    const code = BY_STATUS[res.status] ?? body?.error?.code ?? "internal_error";
+    throw new SyncError(res.status, code, body?.error?.message, body?.error?.supported);
+  }
+
+  // The outbox changes in memory at once: rebuild the view now, even if the disk write fails.
+  const settle = (transition: Parameters<Outbox["update"]>[0]) => {
+    const saved = outbox.update(transition);
+    commands.rebase();
+    return saved;
+  };
+
+  async function push(scope: Scope) {
+    const empty = bytes({ scope, commands: [] });
+    let pending = sendable(outbox.all()).filter((e) => e.scope === scope);
+    // Too large even alone: splitting can't help, so it is never sent.
+    const tooLarge = pending.filter((e) => empty + bytes(e.command) > MAX_PUSH_BYTES);
+    if (tooLarge.length) {
+      const ids = tooLarge.map((e) => e.command.id);
+      await settle((q) => reject(q, ids, "command_too_large"));
+      pending = pending.filter((e) => !tooLarge.includes(e));
+    }
+    let limit = MAX_PUSH_COMMANDS;
+    while (pending.length) {
+      let size = empty;
+      let n = 0;
+      while (n < Math.min(limit, pending.length)) {
+        size += bytes(pending[n]!.command) + (n ? 1 : 0);
+        if (n && size > MAX_PUSH_BYTES) break;
+        n++;
+      }
+      const batch = pending.slice(0, n);
+      const ids = batch.map((e) => e.command.id);
+      await outbox.update((q) => markSent(q, ids));
+      try {
+        const { results } = await request<PushResponse>("/push", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope, commands: batch.map((e) => e.command) }),
+        });
+        await settle((q) => applyReceipts(q, results));
+      } catch (error) {
+        const code = error instanceof SyncError ? error.code : undefined;
+        if (code === "batch_too_large" && n > 1) {
+          limit = Math.ceil(n / 2);
+          continue;
+        }
+        if (code === "batch_too_large") await settle((q) => reject(q, ids, "command_too_large"));
+        else if (code === "invalid_request") await settle((q) => reject(q, ids, code));
+        else throw error;
+      }
+      pending = pending.slice(n);
+    }
+  }
+
+  async function pull(scope: Scope) {
+    while (!closed) {
+      const cursor = cursors.get(scope);
+      const query = new URLSearchParams({ scope });
+      if (cursor) {
+        query.set("since", String(cursor.seq));
+        query.set("epoch", cursor.epoch);
+      }
+      const page = await request<PullResponse>(`/pull?${query}`);
+
+      // On a reset the rows held before go, except those this page brings back.
+      const held = new Map(page.reset ? [] : (cursor?.rows ?? []).map((r) => [rowKey(r), r]));
+      const put = new Set(page.rows.map(rowKey));
+      const dropped = page.reset ? (cursor?.rows ?? []).filter((r) => !put.has(rowKey(r))) : [];
+      for (const { kind, id, version } of page.rows)
+        held.set(rowKey({ kind, id, version }), { kind, id, version });
+      for (const r of page.deleted) held.delete(rowKey(r));
+      // shortcut: the held list is rewritten on every page; key it per row if scopes grow past
+      // a few thousand rows.
+      const next: Cursor = { seq: page.seq, epoch: page.epoch, rows: [...held.values()] };
+
+      // Rows before the cursor: a crash between the two writes only pulls the page again.
+      // Server rows and the rebuilt view land in one tick, so nothing shows a command twice.
+      const wrote = store.write({ put: page.rows, delete: [...page.deleted, ...dropped] });
+      const acked = settle((q) => acknowledge(q, scope, page.reset ? Infinity : page.seq));
+      await Promise.all([wrote, acked]);
+      await storage.write([{ type: "put", store: "meta", key: cursorKey(scope), value: next }]);
+      cursors.set(scope, next);
+      if (!page.has_more) return;
+      if (!page.reset && page.seq <= (cursor?.seq ?? 0))
+        throw new SyncError(200, "internal_error", "Pull said has_more but did not advance.");
+    }
+  }
+
+  /** 403: the caller may no longer read the scope. Drop it, and say what did not sync. */
+  async function forbid(scope: Scope) {
+    scopes.delete(scope);
+    await store.write({ delete: cursors.get(scope)?.rows ?? [] });
+    cursors.delete(scope);
+    await storage.write([{ type: "delete", store: "meta", key: cursorKey(scope) }]);
+    await settle((q) =>
+      reject(
+        q,
+        sendable(q).flatMap((e) => (e.scope === scope ? [e.command.id] : [])),
+        "scope_forbidden",
+      ),
+    );
+  }
+
+  async function round() {
+    // One failing scope must not hold up the others: each goes, then one failure is thrown,
+    // a 426 first (the app says "update", not "sign in"), then a 401, then any retryable one, so a 400 elsewhere can't suppress the backoff.
+    const failures: unknown[] = [];
+    for (const scope of [...scopes]) {
+      if (closed) return;
+      try {
+        await push(scope);
+        await pull(scope);
+      } catch (error) {
+        if (error instanceof SyncError && error.code === "scope_forbidden") await forbid(scope);
+        else failures.push(error);
+      }
+    }
+    const code = (e: unknown) => (e instanceof SyncError ? e.code : undefined);
+    if (failures.length)
+      throw (
+        failures.find(isMismatch) ??
+        failures.find(stops) ??
+        failures.find((e) => code(e) !== "invalid_request") ??
+        failures[0]
+      );
+  }
+
+  let running: Promise<void> | undefined;
+  let next: Promise<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let attempt = 0;
+  /** A 401 or 426: nothing syncs again in this loop. */
+  let stopped: SyncError | undefined;
+  let closed = false;
+
+  let lastError: unknown;
+  const status = () => statusOf(network.online(), sendable(outbox.all()).length, lastError);
+  let current: SyncStatus = status();
+  const listeners = new Set<() => void>();
+  const report = () => {
+    const next = status();
+    if (
+      next.online === current.online &&
+      next.pending === current.pending &&
+      next.error === current.error
+    )
+      return;
+    current = next;
+    for (const listener of listeners) {
+      // One broken subscriber must not hide the change from the rest or lose a save.
+      try {
+        listener();
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  };
+
+  async function start() {
+    clearTimeout(timer);
+    timer = undefined;
+    try {
+      await round();
+      attempt = 0;
+      lastError = undefined;
+      report();
+    } catch (error) {
+      lastError = error;
+      report();
+      const code = error instanceof SyncError ? error.code : undefined;
+      if (stops(error)) {
+        stopped = error as SyncError;
+        stopListening();
+      }
+      // A 400 on pull is a client bug: retrying asks the same thing again. The next sync() tries.
+      else if (!closed && code !== "invalid_request")
+        timer = setTimeout(() => {
+          timer = undefined;
+          kick();
+        }, retryDelay(attempt++));
+      throw error;
+    } finally {
+      running = undefined;
+    }
+  }
+
+  function sync(): Promise<void> {
+    // 401: nothing syncs until the host app signs in again and opens a new loop. 426: until the
+    // app (or the server) is updated.
+    if (stopped) return Promise.reject(stopped);
+    if (closed || !network.online()) return Promise.resolve();
+    if (!running) return (running = start());
+    // One round at a time; calls during a round share the one after it.
+    return (next ??= running
+      .catch(() => {})
+      .then(() => {
+        next = undefined;
+        return sync();
+      }));
+  }
+
+  // The live stream, after keel's use-job-stream.ts: polling covers only the gap while it is
+  // down. Read over fetch, not EventSource, so the host's headers go with it.
+  let stream: AbortController | undefined;
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let streamAttempt = 0;
+
+  function stopListening() {
+    clearTimeout(streamTimer);
+    clearInterval(pollTimer);
+    pollTimer = undefined;
+    stream?.abort();
+  }
+
+  /** Gap detection: an event past this client's place, or in another epoch, means pull. */
+  function poked({ scope, seq, epoch }: StreamEvent) {
+    const cursor = cursors.get(scope);
+    if (scopes.has(scope) && (!cursor || cursor.epoch !== epoch || seq > cursor.seq)) kick();
+  }
+
+  async function listen() {
+    if (closed || stream || stopped || !scopes.size || !network.online()) return;
+    clearTimeout(streamTimer);
+    const abort = (stream = new AbortController());
+    let steady: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const query = new URLSearchParams([...scopes].map((s) => ["scope", s]));
+      const res = await fetch(`${base}/stream?${query}`, {
+        headers: {
+          ...headers,
+          accept: "text/event-stream",
+          [PROTOCOL_HEADER]: `${PROTOCOL_VERSION}`,
+        },
+        cache: "no-store",
+        signal: abort.signal,
+      });
+      if (res.ok && res.body) {
+        // Steady only once it outlasts a poll: every connect opens with one event per scope,
+        // so a stream a proxy cuts off soon after would otherwise reconnect at once, forever.
+        steady = setTimeout(() => (streamAttempt = 0), POLL_MS);
+        for await (const event of seqEvents(res.body, abort.signal)) {
+          // Live only once it has said something: a body that opens and ends at once is down.
+          clearInterval(pollTimer);
+          pollTimer = undefined;
+          poked(event);
+        }
+      } else await res.body?.cancel();
+    } catch {
+      // Down: the same as an ended stream.
+    } finally {
+      clearTimeout(steady);
+      if (stream === abort) stream = undefined;
+    }
+    if (closed || stopped) return;
+    pollTimer ??= setInterval(kick, POLL_MS);
+    streamTimer = setTimeout(() => void listen(), retryDelay(streamAttempt++));
+  }
+
+  // A background sync (poll, stream poke, a queued command) waits for the round in flight and
+  // gives way to its failure backoff. A round begun since then covers it, so it never queues
+  // behind one through `next`: that would start as the round fails and skip the backoff.
+  const kick = () =>
+    void (async () => {
+      await running?.catch(() => {});
+      if (!running && !timer) await sync();
+    })().catch(() => {});
+  const unsubscribe = network.subscribe(() => {
+    report();
+    if (!network.online()) return;
+    // Back online: the failure a backoff waits out was most likely the network, so go now.
+    void sync().catch(() => {});
+    if (live) void listen();
+  });
+  // A write syncs in the background (D1): a queued command schedules one push for its burst,
+  // unless a failure backoff is pending; then it waits for that retry.
+  let pushTimer: ReturnType<typeof setTimeout> | undefined;
+  const unsubscribeOutbox = outbox.subscribe(() => {
+    report();
+    if (pushTimer || timer || !outbox.all().some((e) => e.state === "queued")) return;
+    pushTimer = setTimeout(() => {
+      pushTimer = undefined;
+      kick();
+    }, PUSH_DELAY_MS);
+  });
+  kick();
+  if (live) void listen();
+
+  return {
+    sync,
+    status: () => current,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      clearTimeout(pushTimer);
+      stopListening();
+      unsubscribe();
+      unsubscribeOutbox();
+    },
+  };
+}

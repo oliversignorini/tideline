@@ -1,0 +1,45 @@
+# The notes demo's local Supabase: Postgres, PostgREST and Auth only (`supabase start` here).
+# Ports sit off Supabase's defaults (543xx) so it runs beside an app's own stack.
+project_id = "tideline-supabase-demo"
+
+[api]
+enabled = true
+port = 55321
+schemas = ["public"]
+extra_search_path = ["public", "extensions"]
+
+[db]
+port = 55322
+shadow_port = 55320
+major_version = 17
+
+[db.seed]
+enabled = false
+
+[realtime]
+enabled = false
+
+[studio]
+enabled = false
+
+[local_smtp]
+enabled = false
+
+[storage]
+enabled = false
+
+[edge_runtime]
+enabled = false
+
+[analytics]
+enabled = false
+
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:3000"
+enable_signup = false
+
+[auth.email]
+# true keeps the email provider (password sign-in) on; [auth] enable_signup = false still blocks sign-ups.
+enable_signup = true
+enable_confirmations = false

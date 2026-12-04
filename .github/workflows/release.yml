@@ -1,0 +1,176 @@
+# Release: a version tag on main runs the whole gate, then publishes every package
+# (npm and PyPI by OIDC trusted publishing, no stored tokens; Packagist by pushing
+# adapters/laravel to its split repo with a deploy key; skipped with a warning
+# while that key is not set), creates the GitHub
+# release from the changelog entry and installs the published versions back from
+# the registries. How a release happens: docs/releasing.md.
+#
+# GitHub-hosted on purpose: npm and PyPI trusted publishing don't accept tokens
+# from the self-hosted VPS runner. The `release` environment holds every run
+# until Ollie approves it.
+#
+# workflow_dispatch with dry_run (the default) runs every step, but the publish
+# steps run with --dry-run and nothing after them runs. dry_run off from a tag
+# ref re-runs a real release (the publish steps skip what is already published).
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run every gate; publish with --dry-run only
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 90
+    permissions:
+      contents: write # the GitHub release
+      id-token: write # trusted publishing on npm and PyPI
+    services:
+      # tests/test_conformance.py's Redis variant.
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+    env:
+      CI: 'true'
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      TIDELINE_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the main-ancestry check
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      # Before anything is installed: only main, every package at one version (D18),
+      # the tag that version, and a changelog entry for it.
+      - name: 'Guard: on main, one version, tag = version, changelog entry'
+        env:
+          SPLIT_KEY: ${{ secrets.LARAVEL_SPLIT_DEPLOY_KEY }}
+        run: |
+          node scripts/release.ts check
+          # No split key yet (#80): npm and PyPI still release; Packagist is skipped, loudly.
+          if [ -z "$SPLIT_KEY" ]; then
+            echo "::warning::no LARAVEL_SPLIT_DEPLOY_KEY: Packagist is skipped, tideline/laravel is not published"
+            echo "SPLIT=skip" >> "$GITHUB_ENV"
+          fi
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME
+          elif [ "$DRY_RUN" = true ]; then tag=v$(node -p 'require("./packages/protocol/package.json").version')
+          else echo "::error::a real release runs from a tag ref"; exit 1; fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          node scripts/release-notes.ts "$tag" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: 'Gate 1: install'
+        run: |
+          pnpm bootstrap
+          pnpm --filter @tideline/client exec playwright-core install-deps chromium
+
+      - name: 'Gate 2: build'
+        run: pnpm --filter "./packages/*" --filter ./adapters/drizzle --filter ./adapters/supabase run build
+
+      - name: 'Gate 3: pack check'
+        run: pnpm pack:check
+
+      # The conformance and demo suites are the next gates, so they're left out here.
+      - name: 'Gate 4: unit tests'
+        run: |
+          pnpm -r test --exclude '**/conformance.test.ts' --exclude '**/demo.test.ts' --passWithNoTests
+          pnpm exec vitest run --dir scripts
+          uv run --frozen --directory adapters/django pytest --ignore tests/test_conformance.py
+
+      - name: 'Gate 5: conformance, reference server'
+        run: pnpm --filter @tideline/protocol exec vitest run src/conformance.test.ts
+
+      - name: 'Gate 5: conformance, Django adapter'
+        run: uv run --frozen --directory adapters/django pytest tests/test_conformance.py
+
+      - name: 'Gate 5: conformance, Drizzle adapter'
+        run: pnpm --filter @tideline/drizzle-demo exec vitest run src/conformance.test.ts
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0 # the version the gate was proven on; config.toml needs 3.x
+
+      # The suite skips itself unless `supabase status` gives the keys, so check them first.
+      - name: 'Gate 5: conformance, Supabase adapter'
+        run: |
+          supabase start --workdir adapters/supabase/demo
+          supabase status -o json --workdir adapters/supabase/demo | grep -q '"SERVICE_ROLE_KEY"' \
+            || { echo "::error::no local Supabase keys: the suite would skip"; exit 1; }
+          pnpm --filter @tideline/supabase-demo exec vitest run src/conformance.test.ts
+
+      # Docker builds the demo on a fresh SQLite database; PHP never runs on the runner.
+      - name: 'Gate 5: conformance, Laravel adapter'
+        run: pnpm --filter @tideline/laravel exec vitest run conformance.test.ts
+
+      - name: 'Gate 6: demo browser test, all three backends'
+        run: pnpm --filter @tideline/demo exec vitest run src/demo.test.ts
+
+      # pnpm publishes itself (no npm underneath) and does the OIDC exchange; provenance needs a public repo.
+      # @tideline/laravel ships on Packagist only (its prepublishOnly refuses npm).
+      - name: 'Publish: npm'
+        run: >-
+          pnpm publish -r --filter '!@tideline/laravel' --access public --no-git-checks
+          ${{ !github.event.repository.private && '--provenance' || '' }}
+          ${{ env.DRY_RUN == 'true' && '--dry-run' || '' }}
+
+      - name: 'Publish: PyPI'
+        working-directory: adapters/django
+        run: |
+          uv build --out-dir dist
+          if [ "$DRY_RUN" = true ]; then uv publish --dry-run --trusted-publishing never dist/*
+          else uv publish --trusted-publishing always --check-url https://pypi.org/simple/ dist/*; fi
+
+      # Packagist reads the read-only split repo; its webhook picks up the tag. The dry run
+      # pushes with --dry-run, so it still proves the key and shows the tag it would push.
+      - name: 'Publish: Packagist (split repo)'
+        if: env.SPLIT != 'skip'
+        env:
+          SPLIT_KEY: ${{ secrets.LARAVEL_SPLIT_DEPLOY_KEY }}
+        run: |
+          key="$RUNNER_TEMP/split_key"
+          printf '%s\n' "$SPLIT_KEY" > "$key" && chmod 600 "$key"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          node scripts/release.ts split-laravel git@github.com:oliversignorini/tideline-laravel.git "$TAG" \
+            ${{ env.DRY_RUN == 'true' && '--dry-run' || '' }}
+
+      - name: GitHub release
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A re-run after a later failure finds the release already made.
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 \
+            || gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+
+      # The registries can take a minute to serve a new version: five tries, a minute apart.
+      - name: 'Verify: install the published versions and pack-check them'
+        if: env.DRY_RUN != 'true'
+        run: |
+          for try in 1 2 3 4 5; do
+            node scripts/pack-check.ts --registry "${TAG#v}" && exit 0
+            [ "$try" = 5 ] || { echo "::warning::try $try failed; retrying in 60 s"; sleep 60; }
+          done
+          exit 1

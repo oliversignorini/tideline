@@ -13,3 +13,15 @@ updates:
     groups:
       security: { applies-to: security-updates, patterns: ["*"] }
       minor-and-patch: { update-types: [minor, patch] }
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      security: { applies-to: security-updates, patterns: ["*"] }
+      minor-and-patch: { update-types: [minor, patch] }
+  - package-ecosystem: uv
+    directory: /adapters/django
+    schedule: { interval: weekly }
+    groups:
+      security: { applies-to: security-updates, patterns: ["*"] }
+      minor-and-patch: { update-types: [minor, patch] }

@@ -1,0 +1,42 @@
+{
+  "name": "@tideline/client",
+  "version": "0.1.0",
+  "description": "tideline's browser core: local store, outbox, sync loop, live stream and multi-tab.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oliversignorini/tideline.git",
+    "directory": "packages/client"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": "./src/index.ts",
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tideline/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.8",
+    "playwright-core": "^1.65.1",
+    "vite": "^8.4.0"
+  }
+}

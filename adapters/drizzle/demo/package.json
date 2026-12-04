@@ -1,0 +1,31 @@
+{
+  "name": "@tideline/drizzle-demo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./serve": "./src/serve.ts"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "db:push": "drizzle-kit push",
+    "typecheck": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tideline/drizzle": "workspace:*",
+    "@tideline/protocol": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "next": "16.4.6",
+    "pg": "8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "@electric-sql/pglite-socket": "0.3.1",
+    "@types/pg": "8.23.1",
+    "@types/react": "^19.3.3",
+    "drizzle-kit": "0.31.11"
+  }
+}

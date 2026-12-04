@@ -1,0 +1,12 @@
+packages:
+  - "packages/*"
+  - "adapters/drizzle"
+  - "adapters/drizzle/demo"
+  - "adapters/laravel"
+  - "adapters/supabase"
+  - "adapters/supabase/demo"
+  - "demo"
+
+# drizzle-kit pulls esbuild; its platform binary comes as an optional dependency, no install script needed.
+allowBuilds:
+  esbuild: false
