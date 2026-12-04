@@ -96,8 +96,14 @@ export function splitTo(cwd: string, prefix: string, remote: string, tag: string
   const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   const sha = git("subtree", "split", "-q", `--prefix=${prefix}`, "HEAD");
   console.log(`${prefix} at ${tag} is ${sha}`);
-  const push = [remote, `${sha}:refs/heads/main`, `${sha}:refs/tags/${tag}`];
-  execFileSync("git", ["push", ...(dryRun ? ["--dry-run"] : []), ...push], {
+  const refs = [`${sha}:refs/heads/main`, `${sha}:refs/tags/${tag}`];
+  // Between releases the package's version is the last one, already tagged: a dry run checks main only.
+  if (dryRun && git("ls-remote", "--tags", remote, `refs/tags/${tag}`)) {
+    console.log(`${tag} is already in the split repo: the dry run pushes main only`);
+    refs.pop();
+  }
+  // --atomic: main and the tag land together or not at all.
+  execFileSync("git", ["push", "--atomic", ...(dryRun ? ["--dry-run"] : []), remote, ...refs], {
     cwd,
     stdio: "inherit",
   });

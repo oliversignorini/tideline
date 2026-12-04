@@ -19,7 +19,7 @@ flowchart LR
 4. **The tag.** On the merged `main` commit: `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag must be `v` plus the packages' version; the workflow refuses anything else, a commit not on `main`, packages at different versions (`node scripts/release.ts check`), and a version with no changelog entry.
 5. **The approval.** The run waits on the `release` environment. Approve it in the run's page (Review deployments). It then runs, in order, stopping at the first failure:
    - install (`pnpm bootstrap`), build, `pnpm pack:check`, unit tests;
-   - the conformance suite against the reference server, the Django adapter (in-process and on Redis), the Drizzle adapter and the Supabase adapter (its demo on a local stack, `supabase start`);
+   - the conformance suite against the reference server, the Django adapter (in-process and on Redis), the Drizzle adapter, the Supabase adapter (its demo on a local stack, `supabase start`) and the Laravel adapter (its demo in Docker);
    - the demo browser test on all three backends;
    - `pnpm publish -r --access public` (every non-private package but `@tideline/laravel`) and `uv build` + `uv publish` (`tideline-django`), both by OIDC trusted publishing, no stored tokens; npm provenance when the repo is public;
    - Packagist: `node scripts/release.ts split-laravel` pushes `adapters/laravel`, alone at the root (`git subtree split`), to the read-only split repo `oliversignorini/tideline-laravel`: its `main` and the tag `vX.Y.Z`. Packagist reads that repo, so `tideline/laravel` takes the version from the tag (`composer.json` carries none, as Packagist asks). The split is rebuilt from the same history each time, so `main` fast-forwards and a re-run pushes nothing new; `@tideline/laravel`'s `package.json` only holds the shared version and its `prepublishOnly` refuses npm;
@@ -36,7 +36,7 @@ Actions → release → Run workflow, on `main`, `dry_run` ticked (the default).
 
 - npm: the `@tideline` org; each package's first publish by hand, then a trusted publisher per package (repo `oliversignorini/tideline`, workflow `release.yml`, environment `release`).
 - PyPI: a (pending) trusted publisher for `tideline-django`, same repo, workflow and environment.
-- Packagist (#109): an empty public repo `oliversignorini/tideline-laravel` (read-only: say so in its description; never commit to it), a deploy key on it with write access whose private half is the `release` environment's secret `LARAVEL_SPLIT_DEPLOY_KEY`, and after the first push the package submitted on packagist.org from that repo, with the GitHub hook so each tag shows up.
+- Packagist (#109): a public repo `oliversignorini/tideline-laravel` created with no commit (no README: the first push sets its `main`) (read-only: say so in its description; never commit to it), a deploy key on it with write access whose private half is the `release` environment's secret `LARAVEL_SPLIT_DEPLOY_KEY`, and after the first push the package submitted on packagist.org from that repo, with the GitHub hook so each tag shows up.
 - GitHub: the `release` environment with Ollie as required reviewer. Its deployment rule must allow the `v*` **tags** as well as `main` (a tag run's ref is the tag, not a branch); the workflow itself checks the commit is on `main`.
 
 ## Yanking a bad release

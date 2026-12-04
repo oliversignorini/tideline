@@ -4,6 +4,7 @@ namespace Tideline\Laravel\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Tideline\Laravel\Tideline;
 
 /**
  * The id rule's boot-time check (`Tideline::rows`): fails when a synced table stores an id that
@@ -17,17 +18,20 @@ final class CheckIds extends Command
 
     protected $description = 'Fail when a synced table stores an id that is not a lower-case UUID';
 
-    // protocol.schema.json's Uuid, as Tideline::recordChange checks it.
-    private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/';
-
     public function handle(): int
     {
+        $sample = (int) $this->option('sample');
+        if ($sample < 1) {
+            $this->error('--sample must be a whole number of rows, at least 1');
+
+            return self::FAILURE;
+        }
         $bad = 0;
         foreach ((array) $this->argument('tables') as $spec) {
             [$table, $column] = array_pad(explode(':', (string) $spec, 2), 2, 'id');
             // shortcut: the first --sample rows only, not the whole table; scan in chunks if a host needs a full proof.
-            foreach (DB::table($table)->limit((int) $this->option('sample'))->pluck($column) as $id) {
-                if (preg_match(self::UUID, (string) $id) !== 1) {
+            foreach (DB::table($table)->limit($sample)->pluck($column) as $id) {
+                if (preg_match(Tideline::UUID, (string) $id) !== 1) {
                     $this->error("$table.$column: '$id' is not a lower-case UUID");
                     $bad++;
                 }

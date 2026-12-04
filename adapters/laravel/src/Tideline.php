@@ -50,7 +50,7 @@ final class Tideline
         .'ON CONFLICT (scope) DO UPDATE SET epoch_bumps = tideline_sync_counters.epoch_bumps + 1';
 
     // protocol.schema.json's Uuid.
-    private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/';
+    public const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/';
 
     public static function rows(string $kind, callable $rows): void
     {
