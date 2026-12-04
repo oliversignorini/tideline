@@ -1,7 +1,7 @@
 # Tideline's own (not synced from dotfiles): a pull request into beta that changes a
 # package must add a changeset (`.changeset/README.md`). Docs-only and test-only
 # changes are exempt; the release PR (beta -> main) consumes the changesets, so it
-# is not checked. Same self-hosted box as orca-checks.yml.
+# is not checked, and neither is the version PR (a `release/*` branch). Same self-hosted box as orca-checks.yml.
 name: changeset
 on:
   pull_request:
@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   changeset:
-    if: github.actor != 'dependabot[bot]'
+    # The version PR (branch release/*) consumes the changesets, so it adds none.
+    if: github.actor != 'dependabot[bot]' && !startsWith(github.head_ref, 'release/')
     runs-on: [self-hosted, ollie-vps]
     timeout-minutes: 5
     steps:
