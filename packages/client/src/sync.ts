@@ -402,9 +402,17 @@ export async function openSync({
       done: (!reset && stream.done) || !page.has_more,
     };
     const streams = reset
-      ? // This stream goes on from here; every other part bootstraps again, and nothing on
-        // demand is held any more.
-        plan([{ ...moved, tokens: moved.tokens && moved.tokens.filter((t) => !onDemand.has(t)) }])
+      ? // This stream goes on from here; every other part bootstraps again. Nothing on demand
+        // is held any more: it follows only the kinds a fetch is still asking for.
+        plan([
+          {
+            ...moved,
+            tokens: moved.tokens && [
+              ...moved.tokens.filter((t) => !onDemand.has(t)),
+              ...new Set([...wanted.values()].map((w) => w.kind)),
+            ],
+          },
+        ])
       : cursor.streams.map((s, i) => (i === index ? moved : s));
     // shortcut: the held list is rewritten on every page; key it per row if scopes grow past
     // a few thousand rows.

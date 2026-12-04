@@ -50,14 +50,19 @@ export async function openSqliteStorage(db: SqliteDatabase): Promise<Storage> {
       }),
     getAll: (store, prefix) =>
       serial(async () => {
-        // A prefix is a range on the key, so the primary key answers it (substr, not LIKE: no
-        // wildcards to escape).
+        // A prefix is a range on the key, so the primary key answers it: from the prefix up to
+        // the prefix with its last character raised by one (no wildcards to escape).
         const rows = await db.getAllAsync<{ value: string }>(
-          prefix === undefined
+          !prefix
             ? `SELECT value FROM ${TABLE} WHERE store = ? ORDER BY key`
-            : `SELECT value FROM ${TABLE} WHERE store = ? AND substr(key, 1, length(?)) = ? ORDER BY key`,
+            : `SELECT value FROM ${TABLE} WHERE store = ? AND key >= ? AND key < ? ORDER BY key`,
           store,
-          ...(prefix === undefined ? [] : [prefix, prefix]),
+          ...(!prefix
+            ? []
+            : [
+                prefix,
+                prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1),
+              ]),
         );
         return rows.map((row) => JSON.parse(row.value));
       }),
