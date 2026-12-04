@@ -13,6 +13,7 @@ import {
   browserNetwork,
   openSync,
   retryDelay,
+  statusOf,
   SyncError,
   type Network,
   type Sync,
@@ -46,10 +47,15 @@ type Message =
   | { type: "outbox"; queue: readonly OutboxEntry[] }
   | { type: "ran"; ids: string[]; error?: string }
   | { type: "leader" }
-  | { type: "error"; error?: { message: string; status?: number; code?: string } }
+  | {
+      type: "error";
+      error?: { message: string; status?: number; code?: string; supported?: number[] };
+    }
   // follower → leader
   | { type: "run"; entries: OutboxEntry[] }
-  | { type: "sync" };
+  | { type: "sync" }
+  // a new tab → leader: answer with the last error
+  | { type: "hello" };
 
 interface Locks {
   request<T>(name: string, options: { signal?: AbortSignal }, run: () => Promise<T>): Promise<T>;
@@ -214,15 +220,11 @@ export async function openClient({
     },
   };
 
-  // The status every tab shows: its own network and outbox copy, the leader's last error.
-  // shortcut: a tab that opens after the leader's last failure hears of it only on the next
-  // change; have the leader answer new tabs if a stale "no error" matters.
+  // The status every tab shows: its own network and outbox copy, the leader's last error,
+  // which the leader sends on each change and to each new tab (after a 426 no change comes).
   let lastError: unknown;
-  const status = (): SyncStatus => ({
-    online: network.online(),
-    pending: sendable(queue.all()).length,
-    error: lastError,
-  });
+  const status = (): SyncStatus =>
+    statusOf(network.online(), sendable(queue.all()).length, lastError);
   let current = status();
   const statusListeners = new Set<() => void>();
   const report = () => {
@@ -246,6 +248,22 @@ export async function openClient({
     lastError = next;
     report();
   };
+  // Plain fields: an error object may not survive the channel.
+  const postError = () =>
+    post({
+      type: "error",
+      error:
+        lastError === undefined
+          ? undefined
+          : lastError instanceof SyncError
+            ? {
+                message: lastError.message,
+                status: lastError.status,
+                code: lastError.code,
+                supported: lastError.supported,
+              }
+            : { message: String(lastError) },
+    });
   listeners.add(report);
   const unsubscribeNetwork = network.subscribe(report);
 
@@ -258,6 +276,7 @@ export async function openClient({
     for (const message of data) {
       if (leading) {
         if (message.type === "sync") void syncNow().catch(() => {});
+        if (message.type === "hello") postError();
         if (message.type !== "run") continue;
         const have = new Set(queue.all().map((e) => e.command.id));
         const ids = message.entries.map((e) => e.command.id);
@@ -293,6 +312,7 @@ export async function openClient({
   };
   channel.onmessage = ({ data }: MessageEvent<Message[]>) => receive(data);
   for (const data of early) receive(data);
+  post({ type: "hello" });
 
   async function lead() {
     // Disk holds the old leader's last word, broadcast or not (it closed or crashed mid-tick).
@@ -335,16 +355,7 @@ export async function openClient({
         const { error: next } = sync.status();
         if (next === lastError) return;
         setError(next);
-        // Plain fields: an error object may not survive the channel.
-        post({
-          type: "error",
-          error:
-            next === undefined
-              ? undefined
-              : next instanceof SyncError
-                ? { message: next.message, status: next.status, code: next.code }
-                : { message: String(next) },
-        });
+        postError();
       };
       sync.subscribe(follow);
       follow();
@@ -406,5 +417,15 @@ export async function openClient({
 }
 
 /** An error as the leader sent it. */
-const revive = ({ message, status, code }: { message: string; status?: number; code?: string }) =>
-  code === undefined ? new Error(message) : new SyncError(status ?? 0, code, message);
+const revive = ({
+  message,
+  status,
+  code,
+  supported,
+}: {
+  message: string;
+  status?: number;
+  code?: string;
+  supported?: number[];
+}) =>
+  code === undefined ? new Error(message) : new SyncError(status ?? 0, code, message, supported);

@@ -273,3 +273,44 @@ def test_a_missing_scope_is_400(query: dict[str, Any]) -> None:
     response = Client().get("/tideline/pull", query, headers={"authorization": "Bearer ann"})
 
     assert _error(response) == (400, "invalid_request")
+
+
+@pytest.mark.parametrize("query", [{"scope": "a"}, {"scope": "a", "since": "x"}, {}])
+def test_another_protocol_version_is_426_before_anything_else(query: dict[str, Any]) -> None:
+    """Checked before sign-in and before the query is read (docs/protocol.md, "Versions")."""
+    response = Client().get("/tideline/pull", query, headers={"tideline-protocol": "2"})
+
+    assert response.status_code == 426
+    assert response.json()["error"] == {
+        "code": "protocol_mismatch",
+        "message": "This server speaks tideline protocol 1: update the app.",
+        "supported": [1],
+    }
+
+
+@pytest.mark.parametrize(
+    ("method", "path"), [("get", "/tideline/stream"), ("post", "/tideline/push")]
+)
+def test_another_protocol_version_is_426_on_every_route(method: str, path: str) -> None:
+    response = getattr(Client(), method)(path, headers={"tideline-protocol": "2"})
+
+    assert _error(response) == (426, "protocol_mismatch")
+
+
+def test_a_route_with_its_own_auth_still_checks_the_version() -> None:
+    """Ninja lets an operation's ``auth=`` replace the api's: the check must not ride on it."""
+    from django.test import RequestFactory
+
+    from tideline_django.api import api
+
+    extended = type(api)(urls_namespace="extended")
+
+    @extended.get("/open", auth=None)
+    def _open(request: Any) -> dict[str, bool]:
+        return {"ok": True}
+
+    view = next(p.callback for p in extended.urls[0] if str(p.pattern) == "open")
+    response = view(RequestFactory().get("/open", headers={"tideline-protocol": "2"}))
+
+    assert response.status_code == 426
+    assert view(RequestFactory().get("/open")).status_code == 200

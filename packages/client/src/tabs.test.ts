@@ -315,3 +315,27 @@ it("gives every tab the sync status, and tells it of each outbox change", async 
   expect(pageErrors).toEqual([]);
   await context.close();
 }, 60_000);
+
+it("shows a tab opened after the leader's 426 the protocol mismatch", async () => {
+  const context = await browser.newContext();
+  const first = await context.newPage();
+  await first.route("**/api/**", (route) =>
+    route.fulfill({
+      status: 426,
+      contentType: "application/json",
+      body: JSON.stringify({
+        error: { code: "protocol_mismatch", message: "update the app", supported: [2] },
+      }),
+    }),
+  );
+  await open(first, []);
+  await first.waitForFunction(() => client.leading());
+  await first.waitForFunction(() => client.status().protocolMismatch !== undefined);
+
+  // No round runs again after a 426, so only the leader's answer to the new tab can tell it.
+  const second = await context.newPage();
+  await open(second, []);
+  await second.waitForFunction(() => client.status().protocolMismatch?.supported[0] === 2);
+  expect(pageErrors).toEqual([]);
+  await context.close();
+}, 60_000);

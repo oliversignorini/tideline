@@ -16,36 +16,89 @@ The stream needs ASGI; under WSGI it answers 503 and clients poll.
 """
 
 import json
+from collections.abc import Callable
+from functools import wraps
 from typing import Annotated, Any
 
-from asgiref.sync import sync_to_async
+from asgiref.sync import iscoroutinefunction, sync_to_async
 from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
-from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.utils.module_loading import import_string
 from ninja import NinjaAPI, Query, Schema
 from ninja.errors import ValidationError
 from pydantic import ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticError
 
-from tideline_django import selectors, services
+from tideline_django import PROTOCOL_HEADER, PROTOCOL_VERSION, selectors, services
 from tideline_django.stream import events
-
-api = NinjaAPI(urls_namespace="tideline", docs_url=None)
 
 
 class ProtocolError(Exception):
     """A request that fails as a whole (docs/protocol.md, "Errors")."""
 
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(
+        self, status: int, code: str, message: str, supported: list[int] | None = None
+    ) -> None:
         super().__init__(message)
-        self.status, self.code, self.message = status, code, message
+        self.status, self.code, self.message, self.supported = status, code, message, supported
+
+
+def _error_response(exc: ProtocolError) -> JsonResponse:
+    error: dict[str, Any] = {"code": exc.code, "message": exc.message}
+    if exc.supported:
+        error["supported"] = exc.supported
+    return JsonResponse({"error": error}, status=exc.status)
+
+
+def _protocol_refusal(request: HttpRequest) -> JsonResponse | None:
+    """The 426 for a request in another protocol version (docs/protocol.md, "Versions"); a
+    request without the header is read as version 1."""
+    if request.headers.get(PROTOCOL_HEADER, "1") == str(PROTOCOL_VERSION):
+        return None
+    return _error_response(
+        ProtocolError(
+            426,
+            "protocol_mismatch",
+            f"This server speaks tideline protocol {PROTOCOL_VERSION}: update the app.",
+            supported=[PROTOCOL_VERSION],
+        )
+    )
+
+
+def _versioned(view: Callable[..., Any]) -> Callable[..., Any]:
+    """``view``, refusing another protocol version before Ninja runs auth or reads a parameter."""
+    if iscoroutinefunction(view):
+
+        async def checked_async(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
+            return _protocol_refusal(request) or await view(request, *args, **kwargs)
+
+        return wraps(view)(checked_async)
+
+    def checked(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
+        return _protocol_refusal(request) or view(request, *args, **kwargs)
+
+    return wraps(view)(checked)
+
+
+class _TidelineAPI(NinjaAPI):
+    """Checks the protocol version in every URL's view, around Ninja: an operation's own
+    ``auth=`` replaces the api's, so the check can't ride on Ninja's auth hook."""
+
+    @property
+    def urls(self) -> tuple[list[Any], str, str]:
+        patterns, app_name, namespace = super().urls
+        for pattern in patterns:
+            pattern.callback = _versioned(pattern.callback)
+        return patterns, app_name, namespace
+
+
+api = _TidelineAPI(urls_namespace="tideline", docs_url=None)
 
 
 @api.exception_handler(ProtocolError)
 def _protocol_error(request: HttpRequest, exc: ProtocolError) -> HttpResponse:
-    body = {"error": {"code": exc.code, "message": exc.message}}
-    return api.create_response(request, body, status=exc.status)
+    return _error_response(exc)
 
 
 @api.exception_handler(ValidationError)

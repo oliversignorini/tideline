@@ -218,6 +218,18 @@ describe("pull", () => {
     const other = await tideline().GET(new Request("http://app/api/tideline/nope"));
     expect(other.status).toBe(404);
   });
+
+  it("answers 426 to another protocol version on a route that never signs in", async () => {
+    const headers = { "tideline-protocol": "2" };
+    const url = "http://app/api/tideline/nope";
+    for (const res of [
+      await tideline().GET(new Request(url, { headers })),
+      await tideline().POST(new Request(url, { method: "POST", headers })),
+    ]) {
+      expect(res.status).toBe(426);
+      expect((await res.json()).error.code).toBe("protocol_mismatch");
+    }
+  });
 });
 
 describe("push", () => {

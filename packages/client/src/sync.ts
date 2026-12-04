@@ -5,6 +5,8 @@
 import {
   MAX_PUSH_BYTES,
   MAX_PUSH_COMMANDS,
+  PROTOCOL_HEADER,
+  PROTOCOL_VERSION,
   type ErrorResponse,
   type PullResponse,
   type PushResponse,
@@ -39,10 +41,13 @@ export const browserNetwork: Network = {
 export class SyncError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message?: string) {
+  /** On `protocol_mismatch`: the protocol versions the server speaks. */
+  readonly supported?: number[];
+  constructor(status: number, code: string, message?: string, supported?: number[]) {
     super(message ?? code);
     this.status = status;
     this.code = code;
+    if (supported) this.supported = supported;
   }
 }
 
@@ -52,11 +57,24 @@ export interface SyncStatus {
   pending: number;
   /** Why the last round failed; undefined once one succeeds. */
   error: unknown;
+  /** Set when the server speaks none of this client's protocol versions: syncing has stopped
+   * until the app is updated (or the server is). `supported`: the versions the server speaks. */
+  protocolMismatch?: { supported: number[] };
 }
+
+/** Only a 426 with the protocol_mismatch body: a proxy's bare 426, or the code on another status, is retried. */
+const isMismatch = (error: unknown): error is SyncError =>
+  error instanceof SyncError && error.status === 426 && error.code === "protocol_mismatch";
+
+/** The status `error` reads as: `protocolMismatch` when the server refused our protocol. */
+export const statusOf = (online: boolean, pending: number, error: unknown): SyncStatus =>
+  isMismatch(error)
+    ? { online, pending, error, protocolMismatch: { supported: error.supported ?? [] } }
+    : { online, pending, error };
 
 export interface Sync {
   /** Pushes, then pulls every scope until caught up. Offline it does nothing. Rejects with a
-   * SyncError if a round fails; a retry is already scheduled unless it was a 401 or every failing scope got a 400. */
+   * SyncError if a round fails; a retry is already scheduled unless it was a 401, a 426 or every failing scope got a 400. */
   sync(): Promise<void>;
   /** The same object until it changes, so it can back `useSyncExternalStore`. */
   status(): SyncStatus;
@@ -80,6 +98,10 @@ const BY_STATUS: Record<number, string> = {
   403: "scope_forbidden",
   413: "batch_too_large",
 };
+
+/** Failures that stop syncing until the app opens a new loop: retrying asks the same again. */
+const stops = (e: unknown) =>
+  isMismatch(e) || (e instanceof SyncError && e.code === "unauthenticated");
 
 const cursorKey = (scope: Scope) => `cursor:${scope}`;
 const rowKey = ({ kind, id }: RowRef) => `${kind}/${id}`;
@@ -180,16 +202,20 @@ export async function openSync({
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let res: Response;
     try {
-      res = await fetch(`${base}${path}`, { ...init, headers: { ...headers, ...init.headers } });
+      res = await fetch(`${base}${path}`, {
+        ...init,
+        headers: { ...headers, ...init.headers, [PROTOCOL_HEADER]: `${PROTOCOL_VERSION}` },
+      });
     } catch (error) {
       throw new SyncError(0, "network", String(error));
     }
     if (res.ok) return (await res.json()) as T;
     const body = (await res.json().catch(() => undefined)) as ErrorResponse | undefined;
-    // The status decides; a proxy or a login page may answer without the error body. Any other
-    // failure is retried like a 500.
+    // The status decides; a proxy or a login page may answer without the error body. A 426 stops
+    // only with the protocol_mismatch body: a proxy may send a bare one. Any other failure is
+    // retried like a 500.
     const code = BY_STATUS[res.status] ?? body?.error?.code ?? "internal_error";
-    throw new SyncError(res.status, code, body?.error?.message);
+    throw new SyncError(res.status, code, body?.error?.message, body?.error?.supported);
   }
 
   // The outbox changes in memory at once: rebuild the view now, even if the disk write fails.
@@ -293,7 +319,7 @@ export async function openSync({
 
   async function round() {
     // One failing scope must not hold up the others: each goes, then one failure is thrown,
-    // a 401 first, then any retryable one, so a 400 elsewhere can't suppress the backoff.
+    // a 426 first (the app says "update", not "sign in"), then a 401, then any retryable one, so a 400 elsewhere can't suppress the backoff.
     const failures: unknown[] = [];
     for (const scope of [...scopes]) {
       if (closed) return;
@@ -308,7 +334,8 @@ export async function openSync({
     const code = (e: unknown) => (e instanceof SyncError ? e.code : undefined);
     if (failures.length)
       throw (
-        failures.find((e) => code(e) === "unauthenticated") ??
+        failures.find(isMismatch) ??
+        failures.find(stops) ??
         failures.find((e) => code(e) !== "invalid_request") ??
         failures[0]
       );
@@ -318,15 +345,12 @@ export async function openSync({
   let next: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
-  let signedOut: SyncError | undefined;
+  /** A 401 or 426: nothing syncs again in this loop. */
+  let stopped: SyncError | undefined;
   let closed = false;
 
   let lastError: unknown;
-  const status = () => ({
-    online: network.online(),
-    pending: sendable(outbox.all()).length,
-    error: lastError,
-  });
+  const status = () => statusOf(network.online(), sendable(outbox.all()).length, lastError);
   let current: SyncStatus = status();
   const listeners = new Set<() => void>();
   const report = () => {
@@ -360,8 +384,8 @@ export async function openSync({
       lastError = error;
       report();
       const code = error instanceof SyncError ? error.code : undefined;
-      if (code === "unauthenticated") {
-        signedOut = error as SyncError;
+      if (stops(error)) {
+        stopped = error as SyncError;
         stopListening();
       }
       // A 400 on pull is a client bug: retrying asks the same thing again. The next sync() tries.
@@ -377,8 +401,9 @@ export async function openSync({
   }
 
   function sync(): Promise<void> {
-    // 401: nothing syncs until the host app signs in again and opens a new loop.
-    if (signedOut) return Promise.reject(signedOut);
+    // 401: nothing syncs until the host app signs in again and opens a new loop. 426: until the
+    // app (or the server) is updated.
+    if (stopped) return Promise.reject(stopped);
     if (closed || !network.online()) return Promise.resolve();
     if (!running) return (running = start());
     // One round at a time; calls during a round share the one after it.
@@ -411,14 +436,18 @@ export async function openSync({
   }
 
   async function listen() {
-    if (closed || stream || signedOut || !scopes.size || !network.online()) return;
+    if (closed || stream || stopped || !scopes.size || !network.online()) return;
     clearTimeout(streamTimer);
     const abort = (stream = new AbortController());
     let steady: ReturnType<typeof setTimeout> | undefined;
     try {
       const query = new URLSearchParams([...scopes].map((s) => ["scope", s]));
       const res = await fetch(`${base}/stream?${query}`, {
-        headers: { ...headers, accept: "text/event-stream" },
+        headers: {
+          ...headers,
+          accept: "text/event-stream",
+          [PROTOCOL_HEADER]: `${PROTOCOL_VERSION}`,
+        },
         cache: "no-store",
         signal: abort.signal,
       });
@@ -439,7 +468,7 @@ export async function openSync({
       clearTimeout(steady);
       if (stream === abort) stream = undefined;
     }
-    if (closed || signedOut) return;
+    if (closed || stopped) return;
     pollTimer ??= setInterval(kick, POLL_MS);
     streamTimer = setTimeout(() => void listen(), retryDelay(streamAttempt++));
   }

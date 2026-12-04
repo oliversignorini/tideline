@@ -16,6 +16,7 @@ import {
   parsePullQuery,
   parsePush,
   parseStreamQuery,
+  protocolMismatch,
 } from "@tideline/protocol/server";
 
 export { CommandError };
@@ -358,6 +359,8 @@ export function createTideline<User>(options: TidelineOptions<User>) {
   };
 
   async function GET(req: Request): Promise<Response> {
+    const mismatch = protocolMismatch(req);
+    if (mismatch) return mismatch;
     try {
       const url = new URL(req.url);
       const route = url.pathname.split("/").at(-1);
@@ -381,6 +384,8 @@ export function createTideline<User>(options: TidelineOptions<User>) {
   }
 
   async function POST(req: Request): Promise<Response> {
+    const mismatch = protocolMismatch(req);
+    if (mismatch) return mismatch;
     try {
       if (!new URL(req.url).pathname.endsWith("/push")) return new Response(null, { status: 404 });
       const caller = await signIn(req);
