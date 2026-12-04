@@ -1,6 +1,7 @@
 // `tideline init` on a scratch copy of skiff (Next, Drizzle, Postgres): a dry run writes nothing,
 // a second run changes nothing, and once the three hooks are filled (skiff-fixture/server.ts) the
-// notes sync through the route it wrote, on the migration its schema line makes.
+// notes sync through the route it wrote, on the migration its schema line makes, from the browser
+// half it wrote.
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -49,12 +50,27 @@ describe.skipIf(Boolean(skip))("tideline init on skiff", { timeout: 15 * 60_000 
       overrides: Object.fromEntries(Object.entries(packs).map(([n, p]) => [n, `file:${p}`])),
     };
     writeFileSync(join(app, "package.json"), JSON.stringify(manifest, null, 2));
+    // pnpm 10 and later read these settings from pnpm-workspace.yaml (skiff has none); JSON is YAML.
+    writeFileSync(join(app, "pnpm-workspace.yaml"), JSON.stringify(manifest.pnpm, null, 2));
+    // No build scripts: pnpm 11 and later refuse the unapproved ones (esbuild's, which it doesn't need).
     run(
-      `pnpm add ${["@tideline/drizzle", "@tideline/client", "@tideline/react"].map((n) => `"${n}@file:${packs[n]}"`).join(" ")}`,
+      `pnpm add --ignore-scripts ${["@tideline/drizzle", "@tideline/client", "@tideline/react"].map((n) => `"${n}@file:${packs[n]}"`).join(" ")}`,
       app,
     );
 
     copyFileSync(join(fixtures("skiff"), "server.ts"), join(app, "lib/tideline/server.ts"));
+    // The browser half's example kind and command, swapped for skiff's notes (its next step 3).
+    const client = join(app, "lib/tideline/client.tsx");
+    let text = readFileSync(client, "utf8");
+    for (const [from, to] of [
+      ["item: collection<Item>()", "note: collection<Item>()"],
+      ['"items.create": (tx', '"notes.create": (tx'],
+      ['tx.put("item"', 'tx.put("note"'],
+    ] as const) {
+      expect(text).toContain(from);
+      text = text.replace(from, to);
+    }
+    writeFileSync(client, text);
     copyFileSync(
       join(fixtures("skiff"), "tideline.test.ts"),
       join(app, "test/db/tideline.test.ts"),
@@ -70,6 +86,6 @@ describe.skipIf(Boolean(skip))("tideline init on skiff", { timeout: 15 * 60_000 
         TEST_ADMIN_DATABASE_URL: postgresUrl,
       },
     );
-    expect(db).toMatch(/Tests\s+2 passed/);
+    expect(db).toMatch(/Tests\s+3 passed/);
   });
 });

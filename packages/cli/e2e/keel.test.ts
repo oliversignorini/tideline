@@ -79,10 +79,20 @@ describe.skipIf(Boolean(skip))("tideline init on keel", { timeout: 15 * 60_000 }
     writeFileSync(join(root, "packages/emails/dist/placeholder.html"), "");
     const db = new URL(postgresUrl);
     db.pathname = "/keel";
+    // The tests call the URL the browser half was given, so a mount it misses fails here.
+    const url = /TIDELINE_URL = "([^"]+)"/.exec(
+      readFileSync(join(root, "apps/web/lib/tideline/client.tsx"), "utf8"),
+    )?.[1];
+    expect(url).toBe("/api/v1/tideline");
     const out = run(
       "uv run --no-sync pytest tests/test_tideline.py --no-cov -p no:cacheprovider",
       api,
-      { DATABASE_URL: db.toString(), REDIS_URL: redisUrl, JOBS_REDIS_URL: redisUrl },
+      {
+        DATABASE_URL: db.toString(),
+        REDIS_URL: redisUrl,
+        JOBS_REDIS_URL: redisUrl,
+        TIDELINE_URL: url!,
+      },
     );
     expect(out).toMatch(/2 passed/);
   });

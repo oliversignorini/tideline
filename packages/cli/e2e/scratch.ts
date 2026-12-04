@@ -36,6 +36,27 @@ export async function template(
   name: string,
   services: string[],
 ): Promise<{ dir: string } | { skip: string }> {
+  const found = await copy(name, services);
+  // CI's e2e job (.github/workflows/init-e2e.yml) sets it: there a skip is a failure.
+  if ("skip" in found && process.env.TIDELINE_E2E_REQUIRED)
+    throw new Error(`${name}: ${found.skip}`);
+  return found;
+}
+
+/** A template's GitHub repo, read with TIDELINE_TEMPLATE_TOKEN when set (a private template in
+ * CI), passed in git's environment so it never shows in a command line or an error. */
+function cloneEnv(): Record<string, string> {
+  const token = process.env.TIDELINE_TEMPLATE_TOKEN;
+  if (!token) return {};
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+  return {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+  };
+}
+
+async function copy(name: string, services: string[]): Promise<{ dir: string } | { skip: string }> {
   for (const url of services)
     if (!(await answers(url))) return { skip: `nothing answers at ${url}` };
   const scratch = mkdtempSync(join(tmpdir(), `tideline-init-${name}-`));
@@ -55,6 +76,7 @@ export async function template(
           // Fail rather than ask for a password: a private template is skipped without access.
           GIT_TERMINAL_PROMPT: "0",
           GCM_INTERACTIVE: "never",
+          ...cloneEnv(),
         },
       );
     // A fresh commit to diff against, whatever state the source was in.

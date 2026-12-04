@@ -3,6 +3,7 @@ widgets sync through the mount ``tideline init`` added, and keel's own
 permissions decide who syncs."""
 
 import json
+import os
 from typing import Any
 from uuid import uuid4
 
@@ -13,7 +14,8 @@ from keel.organizations import services as org_services
 
 pytestmark = pytest.mark.django_db
 
-BASE = "/api/v1/tideline"
+# The URL `tideline init` gave the browser half (apps/web/lib/tideline/client.tsx).
+BASE = os.environ["TIDELINE_URL"]
 
 
 def _user(label: str) -> User:
