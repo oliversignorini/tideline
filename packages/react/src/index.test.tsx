@@ -12,7 +12,16 @@ import {
 } from "@tideline/client";
 import { PROTOCOL_HEADER } from "@tideline/protocol";
 import { createDemoServer } from "@tideline/protocol/demo";
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, expect, expectTypeOf, it } from "vitest";
 
 import { createTideline } from "./index";
@@ -90,7 +99,7 @@ async function open({
 }
 
 function Notes() {
-  const notes = useCollection("note");
+  const { rows: notes } = useCollection("note");
   const create = useCommand("notes.create");
   const { online, pending, error } = useSyncStatus();
   return (
@@ -180,6 +189,17 @@ it("refuses a client opened without a collection the hooks are typed by", async 
   expect(() => render(<Provider client={client} />)).toThrow(/collection "note"/);
 });
 
+it("reports a kind not loaded on the first render, never an empty list", async () => {
+  const client = await open();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <Provider client={client}>{children}</Provider>
+  );
+  const { result } = renderHook(() => useCollection("note"), { wrapper });
+  expect(result.current).toEqual({ loaded: false, rows: [] });
+  await waitFor(() => expect(result.current.loaded).toBe(true));
+  expect(result.current.rows).toEqual([]); // loaded, and empty
+});
+
 it("refuses a hook outside the Provider", () => {
   expect(() => renderHook(() => useCollection("note"))).toThrow(/inside <Provider>/);
 });
@@ -187,7 +207,9 @@ it("refuses a hook outside the Provider", () => {
 /** Compile-time checks, never run: `pnpm typecheck` fails if these stop holding. */
 export function typedHooks() {
   const notes = useCollection("note");
-  expectTypeOf(notes[0]!.data).toEqualTypeOf<Note>();
+  expectTypeOf(notes.loaded).toEqualTypeOf<boolean>();
+  expectTypeOf(notes.rows[0]!.data).toEqualTypeOf<Note>();
+  useCollection("note", { field: "title", value: "Hello" });
   // @ts-expect-error not a collection
   useCollection("task");
 

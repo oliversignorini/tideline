@@ -504,3 +504,76 @@ describe("third review round: a reset during a fetch, the SQLite range", () => {
     expect(titles(notes.read({ id: N1 }).rows)).toEqual(["after"]);
   });
 });
+
+describe("fourth review round: a window after a join, pending rows on a reset, strict appliers", () => {
+  it("drops a row that leaves its window after the streams join at the lower place", async () => {
+    const server = twoKinds();
+    await elsewhere(server, "tasks.create", { id: T1, title: "task" });
+    // The note is logged after the first group caught up and before the second bootstraps,
+    // so the joined cursor sits before it while the client holds it; it is closed before the
+    // joined pull reads it.
+    const handle = server.handle;
+    let step = 0;
+    server.handle = async (req) => {
+      const query = new URL(req.url).searchParams;
+      if (step === 0 && query.has("windows")) {
+        step = 1;
+        await elsewhere(server, "notes.create", { id: N1, title: "open" });
+      } else if (step === 1 && query.get("kinds") === "task" && query.has("windows")) {
+        step = 2;
+        await elsewhere(server, "notes.set_done", { id: N1, done: true });
+      }
+      return handle(req);
+    };
+    const c = await open({
+      server,
+      collections: {
+        task: collection({ priority: 0 }),
+        note: collection({ mode: "windowed", windows: ["open"], priority: 1 }),
+      },
+    });
+    await c.sync.sync();
+    await c.sync.sync();
+    expect(step).toBe(2);
+    const notes = c.store.collection("note");
+    await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
+    expect(titles(notes.read().rows)).toEqual([]);
+  });
+
+  it("keeps a pending command's on-demand row on a reset, and keeps following its kind", async () => {
+    const server = createDemoServer();
+    await elsewhere(server, "notes.create", { id: N1, title: "fetched" });
+    const c = await open({ server, collections: { note: collection({ mode: "on_demand" }) } });
+    const notes = c.store.collection("note");
+    notes.read({ id: N1 });
+    await vi.waitFor(() => expect(notes.read({ id: N1 }).loaded).toBe(true));
+
+    await c.commands.run("a", "notes.create", { id: N2, title: "mine" });
+    server.bumpEpoch("a");
+    await c.sync.sync();
+    expect(c.outbox.all()).toEqual([]);
+    // Read without a key: what is held, and no fetch.
+    expect(titles(notes.read().rows)).toEqual(["mine"]);
+
+    await elsewhere(server, "notes.rename", { id: N2, title: "mine, renamed" });
+    await c.sync.sync();
+    expect(titles(notes.read().rows)).toEqual(["mine, renamed"]);
+    expect(c.requests.filter((r) => r.startsWith("POST /fetch"))).toHaveLength(1);
+  });
+
+  it("still rejects an applier that throws on a missing row once its kind has loaded", async () => {
+    const storage = await openIndexedDbStorage(freshName());
+    opened.push(storage);
+    const store = await openLocalStore({
+      storage,
+      schemaHash: "h1",
+      collections: { note: collection() },
+    });
+    const outbox = await openOutbox(storage);
+    const commands = openCommands({ store, outbox, appliers });
+    await expect(commands.run("a", "notes.rename", { id: N1, title: "nowhere" })).rejects.toThrow(
+      "No such note.",
+    );
+    expect(outbox.all()).toEqual([]);
+  });
+});

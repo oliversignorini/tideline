@@ -585,6 +585,28 @@ describe("conformance", () => {
         ),
     ],
     [
+      "a windowed pull that tombstones only rows logged at or before since",
+      "leaving a window",
+      (s) =>
+        fetcher(s, async (req, res) => {
+          const url = new URL(req.url);
+          const since = Number(url.searchParams.get("since") ?? 0);
+          if (!url.searchParams.has("windows") || !since || res.status !== 200) return res;
+          // The rows the log named up to `since`: what a client could have held before it.
+          const early = new URL(url);
+          for (const k of ["since", "epoch", "windows", "kinds"]) early.searchParams.delete(k);
+          early.searchParams.set("limit", String(since));
+          const before = (await (await s.handle(new Request(early, req))).json()) as {
+            rows: { id: string }[];
+            deleted: { id: string }[];
+          };
+          const ids = new Set([...before.rows, ...before.deleted].map((r) => r.id));
+          const body = await res.json();
+          body.deleted = body.deleted.filter((r: { id: string }) => ids.has(r.id));
+          return Response.json(body);
+        }),
+    ],
+    [
       "a fetch that skips the row hook",
       "on-demand fetch",
       (s) => async (input, init) => {

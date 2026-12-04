@@ -548,6 +548,19 @@ export async function runConformance(
       "leaving a window",
       async () => {
         const epoch = await epochOf(scopeA);
+        // A client may hold a row logged after its `since`: one that two cursors joined at the
+        // lower place brought (docs/protocol.md, "Partial pull"). It must leave too.
+        const [anchor] = await commit(scopeA, create("anchor"));
+        const joined = create("open, joined, then closed");
+        const [made0] = await commit(scopeA, joined);
+        const held = await drain(a, scopeA, made0!.seq - 1, epoch, OPEN);
+        expect(held.rows.includes(noteId(joined)), "a row in the window must arrive");
+        await commit(scopeA, setDone(noteId(joined), true));
+        const low = await drain(a, scopeA, anchor!.seq, epoch, OPEN);
+        expect(
+          low.deleted.includes(noteId(joined)) && !low.rows.includes(noteId(joined)),
+          "a row leaving the window must reach a pull whose since is before it was logged, as a tombstone",
+        );
         const note = create("open, then closed");
         const [made] = await commit(scopeA, note);
         const before = await drain(a, scopeA, made!.seq - 1, epoch, OPEN);
