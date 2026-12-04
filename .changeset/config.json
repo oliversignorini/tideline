@@ -1,0 +1,21 @@
+{
+  "$schema": "https://unpkg.com/@changesets/config@3.1.1/schema.json",
+  "changelog": "@changesets/cli/changelog",
+  "commit": false,
+  "fixed": [
+    [
+      "@tideline/protocol",
+      "@tideline/client",
+      "@tideline/react",
+      "@tideline/vue",
+      "@tideline/drizzle",
+      "@tideline/supabase"
+    ]
+  ],
+  "linked": [],
+  "access": "public",
+  "baseBranch": "beta",
+  "updateInternalDependencies": "patch",
+  "ignore": [],
+  "privatePackages": { "version": false, "tag": false }
+}
