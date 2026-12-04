@@ -213,6 +213,23 @@ describe("init on a keel-shaped app", () => {
     expect(snapshot(root)).toEqual(before);
   });
 
+  it("finds the api/v1/ prefix in a single-quoted path()", () => {
+    const root = app({
+      ...KEEL,
+      "apps/api/config/urls.py":
+        "from django.urls import path\n\nurlpatterns = [path('api/v1/', api.urls)]\n",
+    });
+    init(root);
+    expect(snapshot(root)["apps/api/config/urls.py"]).toContain('path("api/v1/tideline/"');
+  });
+
+  it("tells a keel web app to route tideline's stream in its proxy", () => {
+    const root = app({ ...KEEL, "apps/web/lib/api/internal-origins.ts": "export {}\n" });
+    const result = init(root);
+    expect(result.next.at(-1)).toMatch(/apps\/web\/lib\/api\/internal-origins\.ts.*isStreamPath/);
+    expect(init(app(KEEL)).next).toHaveLength(3);
+  });
+
   it("mounts at tideline/ when the project has no api/v1/ prefix, and runs from the api folder", () => {
     const root = app({
       "manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "mysite.settings")\n',
@@ -226,5 +243,6 @@ describe("init on a keel-shaped app", () => {
     expect(files["mysite/settings.py"]).toContain('"USER": "mysite.tideline.user"');
     expect(files["mysite/urls.py"]).toContain('path("tideline/", tideline_api.urls)');
     expect(result.install).toEqual(["pip install tideline-django"]);
+    expect(result.next[2]).toMatch(/no browser half/i);
   });
 });
