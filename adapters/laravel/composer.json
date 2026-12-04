@@ -2,7 +2,6 @@
   "name": "tideline/laravel",
   "description": "Laravel adapter for the tideline sync protocol: the change log, the pull, push and stream routes, and hooks into the host's own policies.",
   "type": "library",
-  "version": "0.0.0",
   "license": "MIT",
   "keywords": [
     "laravel",
