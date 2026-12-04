@@ -118,7 +118,7 @@ function djangoWrites(root: string, found: Found): Write[] {
   const hooksModule = [...urlconf.split(".").slice(0, -1), "tideline"].join(".");
   const hooks = join(api, ...hooksModule.split(".")) + ".py";
   // Under the API's own version prefix when it has one (keel's Next proxy forwards /api/v1/).
-  const prefix = read(urls).includes('"api/v1/"') ? "api/v1/tideline/" : "tideline/";
+  const prefix = /["']api\/v1\/["']/.test(read(urls)) ? "api/v1/tideline/" : "tideline/";
   const fill = (text: string) =>
     text
       .replaceAll("__HOOKS_MODULE__", hooksModule)
@@ -215,8 +215,14 @@ function commands(root: string, found: Found): Pick<Result, "install" | "next"> 
       "Fill the three hooks in the tideline.py init wrote: user, can_read, can_write.",
       `Create tideline's tables: ${inDir(found.api, `${uv ? "uv run " : ""}python manage.py migrate`)}.`,
       found.web === null
-        ? "Point a browser client (@tideline/client) at the mount, and swap the example kind and command for your own."
+        ? "No Next app found beside Django, so no browser half was written: point a browser client (@tideline/client) at the mount, and swap the example kind and command for your own."
         : "Wrap a page in <TidelineSync> (lib/tideline/client.tsx) and swap the example kind and command for your own.",
+      // keel's Next proxy sends only the paths it names to the stream service; without this the stream 503s and the client polls.
+      ...(found.web !== null && existsSync(join(root, found.web, "lib/api/internal-origins.ts"))
+        ? [
+            `Route tideline's stream in ${found.web}/lib/api/internal-origins.ts: replace isJobStreamPath with an isStreamPath that also matches /tideline/stream$ (step 7 of https://github.com/oliversignorini/tideline/blob/main/docs/install/keel.md).`,
+          ]
+        : []),
     ],
   };
 }
