@@ -879,6 +879,25 @@ describe("compaction", () => {
     });
   });
 
+  it("takes a re-created row's first seq from its own entry, not an older user's visibility entry", async () => {
+    const id = await create("b"); // seq 1
+    await push("ann", "b", [cmd("notes.hide_from", { id, user: "bob" })]); // seq 2
+    await push("ann", "b", [cmd("notes.delete", { id })]); // seq 3
+    await push("ann", "b", [cmd("notes.create", { id, title: "again" })]); // seq 4
+    await push("ann", "b", [cmd("notes.hide_from", { id, user: "cat" })]); // seq 5
+    expect(await pull("cat", { scope: "b", since: 3, epoch: "e1" })).toMatchObject({
+      rows: [],
+      deleted: [],
+    });
+  });
+
+  it("forgets a pruned tombstone's row", async () => {
+    const id = await create("a");
+    await push("ann", "a", [cmd("notes.delete", { id })]);
+    server.pruneTombstones("a");
+    expect(server.snapshot("a").rows.size).toBe(0);
+  });
+
   it("prunes tombstones and visibility entries, resetting a client older than the last one pruned", async () => {
     const live = await create("b", "live");
     const doomed = await create("b", "doomed");

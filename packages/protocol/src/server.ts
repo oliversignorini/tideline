@@ -471,7 +471,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
    */
   function log(s: ScopeSnapshot, row: StoredRow, forUser?: string, fresh = false) {
     const ofRow = (e: LogEntry) => e.kind === row.kind && e.id === row.id;
-    const prior = fresh ? undefined : s.log.find(ofRow);
+    // The row's own entry: a visibility entry from before a delete keeps the old `born`.
+    const prior = fresh ? undefined : s.log.find((e) => ofRow(e) && e.for === undefined);
     const born = prior?.born ?? s.seq + 1;
     const prevBorn = prior?.prevBorn;
     const last = s.log.findIndex((e) => ofRow(e) && e.for === forUser);
@@ -621,6 +622,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       const removal = (e: LogEntry) => e.for !== undefined || !s.rows.get(key(e.kind, e.id))?.data;
       if (!s.log.some(removal)) return;
       for (const e of s.log) if (removal(e)) s.horizon = Math.max(s.horizon, e.seq);
+      for (const [k, row] of s.rows) if (!row.data) s.rows.delete(k);
       // Every kept entry moves past every cursor handed out so far: a bootstrap's cursor then never
       // sits below the horizon, where it would look like an old client's and reset forever. Only
       // the row's own entry is kept, so a cursor after the prune holds the row once past it.

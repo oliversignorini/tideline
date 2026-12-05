@@ -107,7 +107,10 @@ function everyEntry() {
     const log = kept.get(scope) ?? new Map<number, LogEntry>();
     kept.set(scope, log);
     for (const e of snap.log) log.set(e.seq, e);
-    snap.log = [...log.values()].sort((x, y) => x.seq - y.seq);
+    // A pruned tombstone's row is gone, and so are its entries.
+    snap.log = [...log.values()]
+      .filter((e) => snap.rows.has(`${e.kind}:${e.id}`))
+      .sort((x, y) => x.seq - y.seq);
   });
 }
 
@@ -141,6 +144,7 @@ describe("conformance", () => {
       "unasked kind",
       "compacted bootstrap",
       "delete while behind",
+      "re-created row",
       "tombstone horizon",
       "batch too large",
       "invalid input",
@@ -157,7 +161,7 @@ describe("conformance", () => {
     expect(failed(results)).toEqual([]);
     expect(results.map((r) => r.name)).not.toContain("revoked row");
     expect(results.map((r) => r.name)).not.toContain("granted row");
-    expect(results).toHaveLength(24);
+    expect(results).toHaveLength(25);
     await expect(runConformance(BASE, { fetch, skip: ["revoked rows"] })).rejects.toThrow(
       "no such checks to skip: revoked rows",
     );
@@ -379,7 +383,7 @@ describe("conformance", () => {
     ],
     [
       "a pull that answers unseen rows as tombstones",
-      "filtered pull",
+      ["filtered pull", "re-created row"],
       // Past a bootstrap: a bootstrap's tombstones belong to the revoked row check.
       (s) =>
         fetcher(s, async (req, res) => {
@@ -416,7 +420,7 @@ describe("conformance", () => {
     ],
     [
       "a revoke that resets the whole scope",
-      "revoked row",
+      ["revoked row", "re-created row"],
       (s) => async (input, init) => {
         const req = new Request(input, init);
         const hides =
@@ -667,7 +671,11 @@ describe("conformance", () => {
   );
 
   broken.push(
-    ["a log that keeps an entry per change, not per row", "compacted bootstrap", everyEntry()],
+    [
+      "a log that keeps an entry per change, not per row",
+      ["compacted bootstrap", "re-created row"],
+      everyEntry(),
+    ],
     [
       "a log that drops a tombstone once a later change lands",
       "delete while behind",
