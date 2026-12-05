@@ -4,6 +4,16 @@ Local-first sync for the stack you already have. The browser keeps a copy of the
 
 It is a library, not a service: one wire protocol, one client, and a thin server adapter per stack.
 
+## Install
+
+```sh
+pnpm add @tideline/drizzle @tideline/client @tideline/react   # Next + Drizzle; Django: uv add tideline-django
+pnpm dlx @tideline/cli init                                   # writes the routes, the hooks file and the browser file
+# then fill the three hooks it wrote: who is calling, who may read a scope, who may write to it
+```
+
+Step by step, with the first screen to convert: [Next.js + Drizzle](docs/install/skiff.md), [Django + React](docs/install/keel.md). Later versions: [Upgrading](docs/install/upgrading.md).
+
 ```mermaid
 flowchart LR
   UI[your page] -->|useCollection, useCommand| C[local copy<br/>IndexedDB or SQLite]
@@ -106,7 +116,7 @@ A **scope** is whatever your app isolates data by: an org, a project, a user. A 
 - [The protocol](docs/protocol.md): the whole contract on one page.
 - [Glossary](GLOSSARY.md): scope, command, applier, change log.
 - [Decisions](docs/architecture/decisions.md): why it is built this way.
-- Install guides, step by step: [Next.js + Drizzle](docs/install/skiff.md), [Django + React](docs/install/keel.md), [Expo](docs/install/expo.md), [Laravel](docs/install/laravel.md). The first two were written before the packages were published and still copy the sources into the app; where they say `pnpm vendor`, install the packages instead. They are being rewritten.
+- Install guides, step by step: [Next.js + Drizzle](docs/install/skiff.md), [Django + React](docs/install/keel.md), [Expo](docs/install/expo.md), [Laravel](docs/install/laravel.md). [Upgrading](docs/install/upgrading.md).
 - [Changelog](CHANGELOG.md) and [how a release happens](docs/releasing.md).
 
 ## Writing an adapter

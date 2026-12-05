@@ -47,7 +47,7 @@ Decision D18: tideline installs from public packages, not copied-in source. The 
 24. **#80 Claim the package names and set up trusted publishing.** Ollie's: npm org, PyPI pending publisher, the `release` environment. Done when: the issue names the scope to use. Blocked by: —
 25. **#81 Release workflow.** On a version tag: the conformance gate on the reference server and every adapter, then publish to npm and PyPI by trusted publishing; a dry-run mode; `docs/releasing.md`. Done when: a dry run is green, and after #80 `0.1.0` of all six packages is published. Blocked by: 21, 22, 23, 24
 26. **#82 `@tideline/cli init`.** Scaffolds the app-side glue for Django and Drizzle; never overwrites. Done when: on scratch copies of keel and skiff, `init` plus the three hooks makes the demo resource sync. Blocked by: 21
-27. **#83 Install guides on the published packages.** Install, `init`, fill the hooks; an Upgrading page; `pnpm vendor` deleted. Done when: each guide's scripted run passes against the published `0.1.0`. Blocked by: 25, 26
+27. **#83 Install guides on the published packages.** Install, `init`, fill the hooks; an Upgrading page; the copy-in script deleted. Done when: each guide's scripted run passes against the published `0.1.0`. Blocked by: 25, 26
 
 - **Checkpoint Publishing (#84).** Ollie installs tideline into fresh keel and skiff copies from the public registries, sees the demo sync, and says go on the sireline pilot.
 

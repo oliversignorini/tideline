@@ -9,7 +9,7 @@ flowchart LR
   P["/[org]/widgets"] -->|useCollection, useCommand| C[browser copy, IndexedDB]
   C -->|/api/v1/tideline/pull, push| N[Next proxy]
   C -->|/api/v1/tideline/stream| N
-  N -->|pull, push| G[Django: keel/widgets/sync.py]
+  N -->|pull, push| G[Django: config/tideline.py, keel/widgets/sync.py]
   N -->|stream| U[ASGI stream service]
   G --> V[keel/widgets/services.py]
   A["REST API, edit pages"] --> V
@@ -17,74 +17,120 @@ flowchart LR
   V -->|poke on commit| R[(Redis)] --> U
 ```
 
-A scope is one organisation, named by its id. Who may sync it and who may write to it are keel's own permission codes, asked through `has_perm` (invariant 2). Commands call the same `@audited` services as the API (invariants 3 and 7), and each service records its write in tideline's change log inside its own `transaction.atomic()`: that is what lets a write from the REST API reach a browser that synced through tideline.
+Three steps put tideline in: install the packages, run `tideline init`, fill the hooks. Then the widgets list moves onto it. Commands call the same `@audited` services as the API (invariants 3 and 7), and each service records its write in tideline's change log inside its own `transaction.atomic()`: that is what lets a write from the REST API reach a browser that synced through tideline.
 
-## 1. Copy tideline in
+## 1. Install the packages
 
-tideline is not published. Its sources are copied into the app and committed there (how apps install it is still open, `decisions.md`). From a clean checkout of tideline on `beta`, after `pnpm install`:
+At the repo root:
 
 ```sh
-pnpm vendor <keel>/apps/api django
-pnpm vendor <keel>/apps/web/vendor/tideline protocol client react
+uv add --directory apps/api tideline-django
+pnpm --dir apps/web add @tideline/client @tideline/react
 ```
 
-The first writes `apps/api/tideline_django`, an importable Django app, migrations included: inside `apps/api` because the API's Docker build copies only that folder. The second writes `apps/web/vendor/tideline/{protocol,client,react}`: inside `apps/web` so they resolve `react` from the web app's own `node_modules`. Each folder gets a `VENDORED.md` naming the commit (with `-dirty` when the checkout had local changes: don't ship that). Commit both. To upgrade, pull tideline and run the same commands; each replaces its folders whole. Never edit the copies. `django-ninja` and `redis` are already keel dependencies.
+`tideline-django` is the Django adapter, migrations included; `django-ninja` and `redis` are already keel dependencies. The two npm packages are the browser core and its React bindings. Every tideline package shares one version and they move together: [Upgrading](upgrading.md).
 
-Keep keel's checks off the copies, which tideline checks itself:
+Give them their own Dependabot group, so a bump comes as one PR with every tideline package in it. In `.github/dependabot.yml`, add a `tideline` group first under `groups:` of the `uv` entry and of the `npm` entry (Dependabot puts a dependency in the first group it matches, and a group with no `update-types` takes minor bumps too, which before 1.0 can change the protocol):
 
-- `apps/api/pyproject.toml`: add `"tideline_django"` to ruff's `extend-exclude`, and a mypy override:
-
-  ```toml
-  # tideline's copy (`pnpm vendor`): checked in tideline, not here.
-  [[tool.mypy.overrides]]
-  module = ["tideline_django.*"]
-  ignore_errors = true
-  ```
-
-- `apps/web/tsconfig.json`: in `compilerOptions`, `"allowImportingTsExtensions": true` and, in `paths`, `"@tideline/*": ["./vendor/tideline/*"]`; add `"vendor"` to `exclude`.
-- `apps/web/vitest.config.ts`, in `resolve.alias`: `"@tideline": path.resolve(__dirname, "vendor/tideline"),`.
-- `apps/web/eslint.config.mjs`: add `"vendor/**"` to the `ignores` next to `"next-env.d.ts"`.
-- The root `.prettierignore`: add `apps/web/vendor/`.
-
-## 2. Mount the adapter
-
-In `apps/api/config/settings/base.py`, add `"tideline_django"` to `INSTALLED_APPS`, and after `JOBS_REDIS_URL`:
-
-```python
-# tideline (apps/api/tideline_django, copied in by tideline's `pnpm vendor`):
-# the hooks that decide who syncs what, and the broker that carries a write
-# on gunicorn to the streams on the ASGI stream service.
-TIDELINE = {
-    "REDIS_URL": JOBS_REDIS_URL,
-    "CAN_READ": "keel.widgets.sync.can_read",
-    "CAN_WRITE": "keel.widgets.sync.can_write",
-    "ROWS": {"widget": "keel.widgets.sync.widget_rows"},
-    "COMMANDS": {
-        "widgets.create": "keel.widgets.sync.create_widget",
-        "widgets.update": "keel.widgets.sync.update_widget",
-        "widgets.delete": "keel.widgets.sync.delete_widget",
-    },
-}
-```
-
-No `USER`: the default is Django's signed-in user, from the `sessionid` cookie the proxy forwards.
-
-Mount the API in both URLconfs at the same path, `apps/api/config/urls.py` (before `api/v1/`) and `apps/api/config/urls_stream.py`:
-
-```python
-from tideline_django.api import api as tideline_api
-
-# ...
-
-urlpatterns = [
+```yaml
+  - package-ecosystem: "uv"
+    directory: "/apps/api"
     # ...
-    path("api/v1/tideline/", tideline_api.urls),
-]
+    groups:
+      tideline:
+        patterns:
+          - "tideline-django"
+      # security, python-minor-patch, as before
+
+  - package-ecosystem: "npm"
+    directory: "/"
+    # ...
+    groups:
+      tideline:
+        patterns:
+          - "@tideline/*"
+      # security, js-minor-patch, as before
 ```
 
-Gunicorn serves `pull` and `push`; uvicorn serves `stream`. Under WSGI `stream` answers 503, so a mis-routed stream falls back to polling.
+`tideline-django` ships no type information yet, so tell keel's mypy, in `apps/api/pyproject.toml`:
 
-## 3. Give widgets a version, and log the ones that exist
+```toml
+[[tool.mypy.overrides]]
+module = ["tideline_django.*"]
+ignore_missing_imports = true
+```
+
+## 2. Run `tideline init`
+
+At the repo root:
+
+```sh
+pnpm dlx @tideline/cli init
+```
+
+It finds Django in `apps/api` and the Next app in `apps/web`, and writes the glue. Each file is yours afterwards; a second run changes nothing, and `--dry-run` prints the plan without writing.
+
+| File                                                        | What init put there                                                                                          |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `apps/api/config/tideline.py`                               | The hooks, each refusing until you fill it in, and an example kind and command.                              |
+| `apps/api/config/settings/base.py`                          | A marked block at the end: `tideline_django` in `INSTALLED_APPS`, and `TIDELINE` naming the hooks.           |
+| `apps/api/config/urls.py`, `apps/api/config/urls_stream.py` | The adapter at `api/v1/tideline/` in both: gunicorn serves `pull` and `push`, uvicorn serves `stream`.       |
+| `apps/web/lib/tideline/client.tsx`                          | The browser half: the collections, the appliers, and `TidelineSync`, opening the copy at `/api/v1/tideline`. |
+
+Under WSGI `stream` answers 503, so a mis-routed stream falls back to polling.
+
+Then create tideline's tables: `uv run python manage.py migrate` in `apps/api`.
+
+## 3. Fill the hooks
+
+`apps/api/config/tideline.py` answers who is calling and what they may sync. A scope is one organisation, named by its id; who may sync it and who may write to it are keel's own permission codes, asked through `has_perm` (invariant 2). Replace `user`, `can_read` and `can_write`, and delete the example `item_rows` and `create_item` (step 6 puts the widgets' in their own file):
+
+```python
+"""tideline's hooks (settings.TIDELINE), written by ``tideline init``: who is
+calling, and what they may sync. A scope is one organisation, named by its
+id. Each synced kind's rows and commands live with it (keel/widgets/sync.py)."""
+
+from typing import Any
+from uuid import UUID
+
+from django.http import HttpRequest
+
+from keel.organizations.models import Organization
+from keel.organizations.permissions import Perm
+
+
+def user(request: HttpRequest) -> Any | None:
+    """Django's signed-in user, from the `sessionid` cookie the proxy forwards."""
+    return request.user if request.user.is_authenticated else None
+
+
+def _allowed(user: Any, scope: str, code: str) -> bool:
+    try:
+        organization = Organization.objects.filter(pk=UUID(scope)).first()
+    except ValueError:
+        return False
+    return organization is not None and has_perm(user, organization, code).allowed
+
+
+def can_read(user: Any, scope: str) -> bool:
+    return _allowed(user, scope, Perm.WIDGETS_VIEW)
+
+
+def can_write(user: Any, scope: str) -> bool:
+    """Asked once per push; each command still decides per row."""
+    return _allowed(user, scope, Perm.WIDGETS_MANAGE)
+```
+
+In the `TIDELINE` block init appended to `apps/api/config/settings/base.py`, turn on the broker that carries a write on gunicorn to the streams on the ASGI stream service:
+
+```diff
+-    # "REDIS_URL": "redis://localhost:6379/0",
++    "REDIS_URL": JOBS_REDIS_URL,
+```
+
+Steps 4 to 9 convert the first screen.
+
+## 4. Give widgets a version, and log the ones that exist
 
 tideline's Django adapter takes each row's version from the host. In `apps/api/keel/widgets/models.py`, on `Widget`:
 
@@ -133,7 +179,7 @@ class Migration(migrations.Migration):
     operations = [migrations.RunPython(backfill, migrations.RunPython.noop)]
 ```
 
-## 4. Record every write
+## 5. Record every write
 
 In `apps/api/keel/widgets/services.py`, each write bumps the version under a row lock and records the change last, inside the service's one `transaction.atomic()`. `create_widget` also takes the id the browser made up (D11).
 
@@ -208,23 +254,21 @@ In `apps/api/keel/widgets/services.py`, each write bumps the version under a row
 
 A service that writes without `record_change` is a write no browser ever sees. `record_change` holds the organisation's counter lock until the transaction commits, so keep the transaction short.
 
-## 5. Fill the hooks
+## 6. Sync widgets: rows and commands
 
-`apps/api/keel/widgets/sync.py` answers the adapter's questions:
+New: `apps/api/keel/widgets/sync.py`, the widgets' rows and commands:
 
-| Hook        | Question                          | Here                                                                                                                                    |
-| ----------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `CAN_READ`  | May they sync this scope?         | `has_perm(user, org, Perm.WIDGETS_VIEW)`: members of the organisation with the view code.                                               |
-| `CAN_WRITE` | May they write to it?             | `Perm.WIDGETS_MANAGE`. Asked once per push.                                                                                             |
-| `ROWS`      | What do these rows look like now? | The data the browser keeps, with the row's version. An id left out is a deleted row.                                                    |
-| `COMMANDS`  | What does each command do?        | Each validates its args with the API's own schemas and calls the service. A `DomainError` (a plan limit) becomes the command's refusal. |
+| Hook       | Question                          | Here                                                                                                                                    |
+| ---------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `ROWS`     | What do these rows look like now? | The data the browser keeps, with the row's version. An id left out is a deleted row.                                                    |
+| `COMMANDS` | What does each command do?        | Each validates its args with the API's own schemas and calls the service. A `DomainError` (a plan limit) becomes the command's refusal. |
 
 ```python
-"""tideline's hooks for widgets (settings.TIDELINE): who may sync an
-organisation's widgets, what a synced widget looks like, and the commands
-the browser sends. A scope is one organisation, named by its id. Commands
-call the same services as the API, so audit rows, limits and the change
-log all behave as they do there."""
+"""tideline's hooks for widgets (settings.TIDELINE): what a synced widget
+looks like, and the commands the browser sends. A scope is one
+organisation, named by its id (config/tideline.py decides who syncs it).
+Commands call the same services as the API, so audit rows, limits and the
+change log all behave as they do there."""
 
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -235,7 +279,6 @@ from pydantic import ValidationError
 from keel.core.authz import has_perm
 from keel.core.exceptions import DomainError
 from keel.organizations.models import Organization
-from keel.organizations.permissions import Perm
 from keel.widgets import selectors, services
 from keel.widgets.models import Widget
 from keel.widgets.schemas import WidgetIn, WidgetPatchIn
@@ -247,19 +290,6 @@ def _organization(scope: str) -> Organization | None:
         return Organization.objects.filter(pk=UUID(scope)).first()
     except ValueError:
         return None
-
-
-def _allowed(user: Any, scope: str, code: str) -> bool:
-    organization = _organization(scope)
-    return organization is not None and has_perm(user, organization, code).allowed
-
-
-def can_read(user: Any, scope: str) -> bool:
-    return _allowed(user, scope, Perm.WIDGETS_VIEW)
-
-
-def can_write(user: Any, scope: str) -> bool:
-    return _allowed(user, scope, Perm.WIDGETS_MANAGE)
 
 
 def widget_rows(scope: str, ids: list[UUID]) -> Iterable[dict[str, Any]]:
@@ -343,7 +373,39 @@ def delete_widget(user: Any, scope: str, args: dict[str, Any]) -> None:
     _refused(lambda: services.delete_widget(widget=widget, actor=user))
 ```
 
-## 6. Test it
+In the `TIDELINE` block in `apps/api/config/settings/base.py`, swap init's example kind and command for these:
+
+```diff
+-    "ROWS": {"item": "config.tideline.item_rows"},
+-    "COMMANDS": {"items.create": "config.tideline.create_item"},
++    "ROWS": {"widget": "keel.widgets.sync.widget_rows"},
++    "COMMANDS": {
++        "widgets.create": "keel.widgets.sync.create_widget",
++        "widgets.update": "keel.widgets.sync.update_widget",
++        "widgets.delete": "keel.widgets.sync.delete_widget",
++    },
+```
+
+## 7. Route the stream
+
+In `apps/web/lib/api/internal-origins.ts`, replace `isJobStreamPath` with one that also picks tideline's stream:
+
+```ts
+
+const JOB_STREAM_PATH_PATTERN = /\/orgs\/[^/]+\/jobs\/stream\/?$/;
+const TIDELINE_STREAM_PATH = /\/tideline\/stream$/;
+
+/** True for the `/api/v1/…` paths this proxy routes to the stream
+ * service instead of the regular API origin: the jobs stream and
+ * tideline's. */
+export function isStreamPath(path: string): boolean {
+  return JOB_STREAM_PATH_PATTERN.test(path) || TIDELINE_STREAM_PATH.test(path);
+}
+```
+
+and call `isStreamPath` where `apps/web/app/api/v1/[...path]/route.ts` called `isJobStreamPath`. Nothing else in the proxy changes: it already streams the body through, passes the query string, forwards cookies and aborts upstream when the browser goes away.
+
+## 8. Test it
 
 `apps/api/keel/widgets/tests/test_sync.py`, run by `uv run pytest` in `apps/api`:
 
@@ -460,114 +522,38 @@ def test_permissions_decide_who_syncs_and_who_writes() -> None:
     assert (receipt["status"], receipt["code"]) == ("rejected", "permission_denied")
 ```
 
-## 7. Route the stream
+## 9. Convert the widgets list
 
-In `apps/web/lib/api/internal-origins.ts`, replace `isJobStreamPath` with one that also picks tideline's stream:
+`apps/web/lib/tideline/client.tsx`, which init wrote, is the browser's half of the contract. Swap its example kind and command for the widgets': the row shape matches `widget_rows` in `sync.py`, and each applier shows a command's result before the server answers. `TidelineSync` opens one copy per user and scope (here an organisation), through the `/api/v1` proxy with the cookie like every other call.
 
-```ts
+```diff
+-/** An example row as the browser holds it. TODO: the shape your server's rows hook sends. */
+-export interface Item {
+-  title: string;
+-  created_at: string;
+-}
++/** A widget as the browser holds it: apps/api/keel/widgets/sync.py's
++ * `widget_rows` sends this shape. */
++export interface SyncedWidget {
++  name: string;
++  description: string;
++  status: string;
++  created_at: string;
++}
 
-const JOB_STREAM_PATH_PATTERN = /\/orgs\/[^/]+\/jobs\/stream\/?$/;
-const TIDELINE_STREAM_PATH = /\/tideline\/stream$/;
+-export const collections = { item: collection<Item>() };
++export const collections = { widget: collection<SyncedWidget>() };
+ type Tx = ApplierTx<typeof collections>;
 
-/** True for the `/api/v1/…` paths this proxy routes to the stream
- * service instead of the regular API origin: the jobs stream and
- * tideline's. */
-export function isStreamPath(path: string): boolean {
-  return JOB_STREAM_PATH_PATTERN.test(path) || TIDELINE_STREAM_PATH.test(path);
-}
-```
-
-and call `isStreamPath` where `apps/web/app/api/v1/[...path]/route.ts` called `isJobStreamPath`. Nothing else in the proxy changes: it already streams the body through, passes the query string, forwards cookies and aborts upstream when the browser goes away.
-
-## 8. Convert the widgets list
-
-New: `apps/web/lib/widgets/sync.tsx`, the browser's half of the contract. Its row shape matches `widget_rows` in `sync.py`; each applier shows a command's result before the server answers; `WidgetsSync` opens one copy per user and organisation:
-
-```tsx
-"use client";
-
-import { collection, openClient, type ApplierTx, type Client } from "@tideline/client";
-import { createTideline } from "@tideline/react";
-import { useEffect, useState, type ReactNode } from "react";
-
-/** A widget as the browser holds it: apps/api/keel/widgets/sync.py's
- * `widget_rows` sends this shape. */
-export interface SyncedWidget {
-  name: string;
-  description: string;
-  status: string;
-  created_at: string;
-}
-
-const collections = { widget: collection<SyncedWidget>() };
-type Tx = ApplierTx<typeof collections>;
-
-/** Each command's instant local result; the server's answer replaces it.
- * One per command a page sends: this screen sends only widgets.delete. */
-const appliers = {
-  "widgets.delete": (tx: Tx, args: { id: string }) => tx.delete("widget", args.id),
-};
-
-/** Bump it when SyncedWidget changes shape: every browser drops its copy
- * and pulls again. */
-const SCHEMA_HASH = "1";
-
-export const { Provider, useCollection, useCommand, useSyncStatus } = createTideline({
-  collections,
-  appliers,
-});
-
-/** Opens this user's local copy of an organisation's widgets and keeps it
- * synced through the /api/v1 proxy (cookie auth, like every other call). */
-export function WidgetsSync({
-  userId,
-  orgId,
-  fallback,
-  children,
-}: {
-  userId: string;
-  orgId: string;
-  fallback: ReactNode;
-  children: ReactNode;
-}) {
-  const [client, setClient] = useState<Client>();
-  const [failed, setFailed] = useState<string>();
-  useEffect(() => {
-    let opened: Client | undefined;
-    let gone = false;
-    void openClient({
-      // One local database per user and organisation: a shared browser
-      // never shows one user what another may see.
-      name: `widgets-${userId}-${orgId}`,
-      schemaHash: SCHEMA_HASH,
-      url: "/api/v1/tideline",
-      scopes: [orgId],
-      collections,
-      appliers,
-    }).then(
-      (c) => {
-        if (gone) c.close();
-        else setClient((opened = c));
-      },
-      // No IndexedDB (a private window in some browsers), or no Web Locks
-      // (a page that isn't a secure context: https, or localhost).
-      (error: unknown) => setFailed(error instanceof Error ? error.message : String(error)),
-    );
-    return () => {
-      gone = true;
-      opened?.close();
-    };
-  }, [userId, orgId]);
-
-  if (failed)
-    return (
-      <p role="alert" className="text-sm text-destructive">
-        The offline copy did not open: {failed}
-      </p>
-    );
-  if (!client) return fallback;
-  return <Provider client={client}>{children}</Provider>;
-}
+-/** Each command's instant local result; the server's answer replaces it. */
++/** Each command's instant local result; the server's answer replaces it.
++ * One per command a page sends: this screen sends only widgets.delete. */
+ export const appliers = {
+-  // Pure: the caller stamps id and created_at when it makes the command.
+-  "items.create": (tx: Tx, args: { id: string; title: string; created_at: string }) =>
+-    tx.put("item", args.id, { title: args.title, created_at: args.created_at }),
++  "widgets.delete": (tx: Tx, args: { id: string }) => tx.delete("widget", args.id),
+ };
 ```
 
 `apps/web/app/(app)/app/[org]/widgets/page.tsx` reads the copy instead of paging through `listWidgets`, and deletes with a command instead of `deleteWidget`:
@@ -581,11 +567,11 @@ export function WidgetsSync({
 -import type { WidgetOut } from "@keel/api-client";
 +import {
 +  type SyncedWidget,
++  TidelineSync,
 +  useCollection,
 +  useCommand,
 +  useSyncStatus,
-+  WidgetsSync,
-+} from "@/lib/widgets/sync";
++} from "@/lib/tideline/client";
  import {
    AlertDialog,
    AlertDialogAction,
@@ -613,7 +599,7 @@ export function WidgetsSync({
 - * row selection with a permission-gated bulk action, and an empty state
 - * with a primary action. */
 +/** `/[org]/widgets` — reads the organisation's widgets from the browser's
-+ * synced copy (tideline, lib/widgets/sync.tsx): it shows at once, works
++ * synced copy (tideline, lib/tideline/client.tsx): it shows at once, works
 + * offline, and a change from another window or the API arrives live. The
 + * whole organisation syncs, so the table has no pages. Row selection with a
 + * permission-gated bulk action, and an empty state with a primary action. */
@@ -621,9 +607,9 @@ export function WidgetsSync({
 +  const { me, currentOrg } = useOrgContext();
 +  if (!me || !currentOrg) return null;
 +  return (
-+    <WidgetsSync
++    <TidelineSync
 +      userId={me.user.id}
-+      orgId={currentOrg.id}
++      scopes={[currentOrg.id]}
 +      fallback={
 +        <div>
 +          <PageHeader title="Widgets" />
@@ -632,7 +618,7 @@ export function WidgetsSync({
 +      }
 +    >
 +      <WidgetsList />
-+    </WidgetsSync>
++    </TidelineSync>
 +  );
 +}
 +
@@ -835,11 +821,11 @@ export function WidgetsSync({
          open={Boolean(rowPendingDelete)}
 ```
 
-The new and edit pages stay on the REST API: their writes go through the same services, so they reach the list live. Moving one onto a command (`widgets.create`, `widgets.update`, already in `sync.py`) means sending it with `useCommand` and adding its applier to `sync.tsx`. An applier is pure: `widgets.create` takes `id` and `created_at` from its args, set by the caller when it makes the command, never `new Date()` inside the applier; skiff's `NoteForm` shows the pattern. The list no longer pages: a scope syncs whole (D16).
+The new and edit pages stay on the REST API: their writes go through the same services, so they reach the list live. Moving one onto a command (`widgets.create`, `widgets.update`, already in `sync.py`) means sending it with `useCommand` and adding its applier to `lib/tideline/client.tsx`. An applier is pure: `widgets.create` takes `id` and `created_at` from its args, set by the caller when it makes the command, never `new Date()` inside the applier; skiff's `NoteForm` shows the pattern. The list no longer pages: a scope syncs whole (D16).
 
 The browser's copy needs IndexedDB and Web Locks, so the page must be a secure context: `https`, or `localhost`. keel's dev hosts are `http://app.lvh.me`, which is not one: in Chrome, add `http://app.lvh.me:3000` (your slot's web port) at `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and relaunch. Without it the page says the offline copy did not open. Production serves `https` and needs nothing.
 
-## 9. Check it
+## 10. Check it
 
 - `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` pass, and in `apps/api`: `uv run lint-imports`, `uv run python ../../scripts/check_permission_lint.py`, `uv run python manage.py makemigrations --check --dry-run`.
 - `pnpm env:up`, then in `apps/api` `uv run python manage.py migrate` and `uv run python manage.py seed_demo`, then `pnpm dev:slot`. Sign in as `owner@demo.keel.test` (password `demo-password-123`) and open `/demo-org/widgets` in two windows: the three seeded widgets are there. Create a widget in one window: it shows in the other within a second. Delete it from the other: it leaves the first.
@@ -847,4 +833,4 @@ The browser's copy needs IndexedDB and Web Locks, so the page must be a secure c
 
 ## The next resource
 
-Each further resource repeats steps 3 to 6 and 8: a `version` field and its backfill, `record_change` in its services, its `ROWS` entry and commands in a `sync.py`, and a collection with its appliers in the browser. Bump `SCHEMA_HASH` whenever a synced row's shape changes. A resource scoped by organisation shares the widgets' scope; one browser copy can hold several collections, so move `WidgetsSync` up to the organisation layout once a second screen syncs.
+Each further resource repeats steps 4 to 6, 8 and 9: a `version` field and its backfill, `record_change` in its services, its `ROWS` entry and commands in its own `sync.py`, and a collection with its appliers in `lib/tideline/client.tsx`. If its permissions differ from the widgets', `can_read` and `can_write` in `config/tideline.py` grow to cover them. Bump `SCHEMA_HASH` whenever a synced row's shape changes. A resource scoped by organisation shares the widgets' scope; one browser copy can hold several collections, so move `TidelineSync` up to the organisation layout once a second screen syncs.
