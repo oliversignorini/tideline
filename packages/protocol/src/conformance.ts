@@ -687,6 +687,19 @@ export async function runConformance(
           page = next;
         }
         expect(onPages === 1, "a row changed many times must be on one page of a catch-up");
+        // A row re-created after a delete is born again at the re-create, though readers' older
+        // visibility entries for it outlive the delete: a reader past the delete never held it.
+        const reborn = create("hidden, deleted, made again");
+        await commit(scopeA, reborn);
+        await commit(scopeA, hide(noteId(reborn)));
+        const [deleted] = await commit(scopeA, del(noteId(reborn)));
+        await commit(scopeA, { ...create("again"), args: { id: noteId(reborn), title: "again" } });
+        await commit(scopeA, hide(noteId(reborn)));
+        const after = await drain(reader, scopeA, deleted!.seq, epoch!);
+        expect(
+          !after.rows.includes(noteId(reborn)) && !after.deleted.includes(noteId(reborn)),
+          "a row re-created after a reader's since must reach them as nothing when hidden again",
+        );
       },
     ],
     [
