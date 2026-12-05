@@ -8,51 +8,166 @@ The words scope, command, applier and change log are in [the glossary](../../GLO
 flowchart LR
   P["/notes page"] -->|useCollection, useCommand| C[browser copy, IndexedDB]
   C -->|pull, push, stream| R["app/api/tideline/[...path]"]
-  R --> S[lib/notes/sync.ts: the hooks]
+  R --> S[lib/tideline/server.ts: the hooks]
   S --> V[lib/notes/service.ts]
   A["/api/v1/notes, Server Actions"] --> V
   V -->|recordChange, same transaction| DB[(Postgres)]
 ```
 
-Every write to a synced table goes through the service layer, and the service records it in tideline's change log in the same transaction. That is what lets a write from the REST API or a Server Action reach a browser that synced through tideline.
+Three steps put tideline in: install the packages, run `tideline init`, fill the hooks. Then the notes list moves onto it. Every write to a synced table goes through the service layer, and the service records it in tideline's change log in the same transaction. That is what lets a write from the REST API or a Server Action reach a browser that synced through tideline.
 
-## 1. Copy tideline in
-
-tideline is not published. Its sources are copied into the app and committed there (how apps install it is still open, `decisions.md`). In a clean checkout of tideline on `beta`, after `pnpm install` there, run:
+## 1. Install the packages
 
 ```sh
-pnpm vendor <app>/vendor/tideline protocol client react drizzle
+pnpm add @tideline/drizzle @tideline/client @tideline/react
 ```
 
-It writes `vendor/tideline/{protocol,client,react,drizzle}`, without tests, each with a `VENDORED.md` naming the commit (with `-dirty` when the checkout had local changes: don't ship that). Commit `vendor/` with the app. To upgrade, pull tideline and run the same command; it replaces each folder whole. Never edit the copy.
+The Drizzle adapter, the browser core and its React bindings. Every tideline package shares one version and they move together: [Upgrading](upgrading.md).
 
-Then, in the app:
+Give them their own Dependabot group, so a bump comes as one PR with every tideline package in it. In `.github/dependabot.yml`, add a `tideline` group before `minor-and-patch` in the `npm` entry (Dependabot puts a dependency in the first group it matches, and a group with no `update-types` takes minor bumps too, which before 1.0 can change the protocol):
+
+```yaml
+  - package-ecosystem: npm # also pnpm (reads pnpm-lock.yaml)
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      tideline: { patterns: ['@tideline/*'] }
+      minor-and-patch: { update-types: [minor, patch] }
+```
+
+## 2. Run `tideline init`
 
 ```sh
-pnpm add ajv
+pnpm dlx @tideline/cli init
 ```
 
-and point the app at the copy:
+It finds Drizzle on Next and writes the glue. Each file is yours afterwards; a second run changes nothing, and `--dry-run` prints the plan without writing.
 
-- `tsconfig.json`, in `compilerOptions`: `"allowImportingTsExtensions": true`, and in `paths`: `"@tideline/*": ["./vendor/tideline/*"]`.
-- `vitest.config.ts` and `vitest.db.config.ts`, in `resolve.alias`: `'@tideline': fileURLToPath(new URL('./vendor/tideline', import.meta.url)),`.
-- `eslint.config.mjs`: add `'vendor/**'` to `globalIgnores`.
-- `.prettierignore`: add `vendor/`.
+| File                                  | What init put there                                                                                             |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `lib/tideline/server.ts`              | The hooks, each refusing until you fill it in, and an example command.                                          |
+| `app/api/tideline/[...path]/route.ts` | tideline's pull, push and stream, serving those hooks. `proxy.ts` needs no change: the hooks check the session. |
+| `lib/db/schema.ts`                    | A marked line at the end exporting tideline's change log, counters and receipts.                                |
+| `lib/tideline/client.tsx`             | The browser half: the collections, the appliers, and `TidelineSync`, opening the copy at `/api/tideline`.       |
 
-Then `pnpm format`, so the edited files keep the repo's formatting.
+Then make the migration for tideline's tables and apply it: `pnpm db:generate && pnpm db:migrate` (they read `DATABASE_URL` from `.env.local`). Commit it.
 
-## 2. Add tideline's tables
+## 3. Fill the hooks
 
-At the end of `lib/db/schema.ts`:
+`lib/tideline/server.ts` answers the adapter's five questions. Replace it with skiff's: the signed-in user, one scope per user, and the notes' rows and commands. The commands call the services step 5 changes.
+
+| Hook           | Question                          | Notes                                                                                              |
+| -------------- | --------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `authenticate` | Who is calling?                   | The app's own `getAuthedUser`: the session cookie, or a personal access token. `null` answers 401. |
+| `canRead`      | May they sync this scope?         | A scope here is one user's notes, named by the user's id.                                          |
+| `canWrite`     | May they write to it?             | Asked once per push.                                                                               |
+| `rows`         | What do these rows look like now? | The data the browser keeps. An id left out is a deleted row.                                       |
+| `commands`     | What does each command do?        | Each validates its args and calls the service, with the command's transaction.                     |
 
 ```ts
-// ---- tideline's change log, counters and receipts (vendor/tideline, `pnpm vendor`)
-export * from '../../vendor/tideline/drizzle/schema'
+import 'server-only'
+import { and, eq, inArray } from 'drizzle-orm'
+import { z } from 'zod'
+import { CommandError, createTideline, type Tx } from '@tideline/drizzle'
+import { ApiError } from '@/lib/api/errors'
+import { getAuthedUser, type AuthedUser } from '@/lib/auth/session'
+import { getDb, type Db } from '@/lib/db'
+import { notes } from '@/lib/db/schema'
+import { createNoteSchema, updateNoteSchema } from '@/lib/notes/schemas'
+import { createNote, deleteNote, updateNote } from '@/lib/notes/service'
+
+/**
+ * tideline's hooks, written by `tideline init` and filled for notes
+ * (app/api/tideline/[...path] serves them). Each user's notes
+ * are one scope, named by the user's id: only that user reads or writes it.
+ * Commands go through the same service functions as the API and the Server
+ * Actions; each of those records its change, so every write reaches every
+ * synced client.
+ */
+
+// The services take a Db; the command's transaction runs every query they use.
+const asDb = (tx: Tx) => tx as unknown as Db
+
+/** A refused service call (a 4xx), as the command's receipt. Anything else
+ * throws on, so the push fails and the browser sends the command again. */
+async function refuse<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404)
+      throw new CommandError('not_found', 'No such note.')
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500)
+      throw new CommandError('invalid_args', error.message)
+    throw error
+  }
+}
+
+function parse<T>(schema: z.ZodType<T>, args: unknown): T {
+  const parsed = schema.safeParse(args)
+  if (!parsed.success)
+    throw new CommandError('invalid_args', parsed.error.issues[0]?.message ?? 'Invalid note.')
+  return parsed.data
+}
+
+const withId = z.object({ id: z.uuid() })
+
+/** The routes on `db`; tests pass their own database and sign-in. */
+export function createSync(
+  db: Db,
+  authenticate = (req: Request) => getAuthedUser(req).catch(() => null)
+) {
+  return createTideline<AuthedUser>({
+    db,
+    authenticate,
+    canRead: (user, scope) => scope === user.id,
+    canWrite: (user, scope) => scope === user.id,
+    rows: async (tx, scope, kind, ids) => {
+      if (kind !== 'note') return []
+      const rows = await tx
+        .select()
+        .from(notes)
+        .where(and(eq(notes.userId, scope), inArray(notes.id, ids)))
+      return rows.map((n) => ({
+        id: n.id,
+        data: {
+          title: n.title,
+          body: n.body,
+          status: n.status,
+          created_at: n.createdAt.toISOString(),
+        },
+      }))
+    },
+    commands: {
+      'notes.create': async (tx, args, { user }) => {
+        const { id } = parse(withId, args)
+        const input = parse(createNoteSchema, args)
+        await refuse(() => createNote(asDb(tx), user.id, input, { id }))
+      },
+      'notes.update': async (tx, args, { user }) => {
+        const { id } = parse(withId, args)
+        const patch = parse(updateNoteSchema, args)
+        await refuse(() => updateNote(asDb(tx), user.id, id, patch))
+      },
+      'notes.delete': async (tx, args, { user }) => {
+        const { id } = parse(withId, args)
+        await refuse(() => deleteNote(asDb(tx), user.id, id))
+      },
+    },
+  })
+}
+
+// Built on first request, so importing this module (next build) needs no database.
+let routes: ReturnType<typeof createSync> | undefined
+export const sync = () => (routes ??= createSync(getDb()))
 ```
 
-A relative path, not `@tideline/…`: drizzle-kit reads this file too. `pnpm db:generate` writes the migration (it reads `DATABASE_URL` from `.env.local`).
+The route init wrote serves `sync()` as it is.
 
-Notes written before tideline have no change-log entry, so no browser would ever pull them. Right after it, add one migration that logs them: `pnpm exec drizzle-kit generate --custom --name sync_existing_notes`, and fill the file it makes:
+## 4. Log the notes that exist
+
+Steps 4 to 7 convert the first screen.
+
+Notes written before tideline have no change-log entry, so no browser would ever pull them. Right after tideline's, add one migration that logs them: `pnpm exec drizzle-kit generate --custom --name sync_existing_notes`, and fill the file it makes:
 
 ```sql
 -- Puts every note written before tideline into its change log, so a client's
@@ -66,9 +181,9 @@ INSERT INTO "tideline_counters" ("scope", "last_seq")
 SELECT "user_id", count(*) FROM "notes" GROUP BY "user_id";
 ```
 
-`pnpm db:migrate` applies both. Commit them. Both must run in the same deploy, before the new code serves a write.
+`pnpm db:migrate` applies it. Commit it. It and tideline's migration must run in the same deploy, before the new code serves a write.
 
-## 3. Record every write
+## 5. Record every write
 
 In `lib/notes/service.ts`, each write runs in a transaction and calls `recordChange` last, with the note's scope (its user's id). `createNote` also takes the id the browser made up for the note (D11). Add the import with the others:
 
@@ -168,128 +283,7 @@ and change the three writes:
 
 A service that writes without `recordChange` is a write no browser ever sees. `recordChange` locks the scope's counter until the transaction commits, so keep the transaction short.
 
-## 4. Fill the hooks
-
-`lib/notes/sync.ts` answers the adapter's five questions:
-
-| Hook           | Question                          | Notes                                                                                              |
-| -------------- | --------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `authenticate` | Who is calling?                   | The app's own `getAuthedUser`: the session cookie, or a personal access token. `null` answers 401. |
-| `canRead`      | May they sync this scope?         | A scope here is one user's notes, named by the user's id.                                          |
-| `canWrite`     | May they write to it?             | Asked once per push.                                                                               |
-| `rows`         | What do these rows look like now? | The data the browser keeps. An id left out is a deleted row.                                       |
-| `commands`     | What does each command do?        | Each validates its args and calls the service, with the command's transaction.                     |
-
-```ts
-import 'server-only'
-import { and, eq, inArray } from 'drizzle-orm'
-import { z } from 'zod'
-import { CommandError, createTideline, type Tx } from '@tideline/drizzle'
-import { ApiError } from '@/lib/api/errors'
-import { getAuthedUser, type AuthedUser } from '@/lib/auth/session'
-import { getDb, type Db } from '@/lib/db'
-import { notes } from '@/lib/db/schema'
-import { createNoteSchema, updateNoteSchema } from '@/lib/notes/schemas'
-import { createNote, deleteNote, updateNote } from '@/lib/notes/service'
-
-/**
- * tideline's routes for notes (app/api/tideline/[...path]). Each user's notes
- * are one scope, named by the user's id: only that user reads or writes it.
- * Commands go through the same service functions as the API and the Server
- * Actions; each of those records its change, so every write reaches every
- * synced client.
- */
-
-// The services take a Db; the command's transaction runs every query they use.
-const asDb = (tx: Tx) => tx as unknown as Db
-
-/** A refused service call (a 4xx), as the command's receipt. Anything else
- * throws on, so the push fails and the browser sends the command again. */
-async function refuse<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run()
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 404)
-      throw new CommandError('not_found', 'No such note.')
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500)
-      throw new CommandError('invalid_args', error.message)
-    throw error
-  }
-}
-
-function parse<T>(schema: z.ZodType<T>, args: unknown): T {
-  const parsed = schema.safeParse(args)
-  if (!parsed.success)
-    throw new CommandError('invalid_args', parsed.error.issues[0]?.message ?? 'Invalid note.')
-  return parsed.data
-}
-
-const withId = z.object({ id: z.uuid() })
-
-/** The routes on `db`; tests pass their own database and sign-in. */
-export function createNotesSync(
-  db: Db,
-  authenticate = (req: Request) => getAuthedUser(req).catch(() => null)
-) {
-  return createTideline<AuthedUser>({
-    db,
-    authenticate,
-    canRead: (user, scope) => scope === user.id,
-    canWrite: (user, scope) => scope === user.id,
-    rows: async (tx, scope, kind, ids) => {
-      if (kind !== 'note') return []
-      const rows = await tx
-        .select()
-        .from(notes)
-        .where(and(eq(notes.userId, scope), inArray(notes.id, ids)))
-      return rows.map((n) => ({
-        id: n.id,
-        data: {
-          title: n.title,
-          body: n.body,
-          status: n.status,
-          created_at: n.createdAt.toISOString(),
-        },
-      }))
-    },
-    commands: {
-      'notes.create': async (tx, args, { user }) => {
-        const { id } = parse(withId, args)
-        const input = parse(createNoteSchema, args)
-        await refuse(() => createNote(asDb(tx), user.id, input, { id }))
-      },
-      'notes.update': async (tx, args, { user }) => {
-        const { id } = parse(withId, args)
-        const patch = parse(updateNoteSchema, args)
-        await refuse(() => updateNote(asDb(tx), user.id, id, patch))
-      },
-      'notes.delete': async (tx, args, { user }) => {
-        const { id } = parse(withId, args)
-        await refuse(() => deleteNote(asDb(tx), user.id, id))
-      },
-    },
-  })
-}
-
-// Built on first request, so importing this module (next build) needs no database.
-let routes: ReturnType<typeof createNotesSync> | undefined
-export const notesSync = () => (routes ??= createNotesSync(getDb()))
-```
-
-And the route, `app/api/tideline/[...path]/route.ts`:
-
-```ts
-import { notesSync } from '@/lib/notes/sync'
-
-// tideline's pull, push and stream: the base URL the browser's client opens on.
-export const dynamic = 'force-dynamic'
-export const GET = (req: Request) => notesSync().GET(req)
-export const POST = (req: Request) => notesSync().POST(req)
-```
-
-`proxy.ts` needs no change: the route checks the session itself.
-
-## 5. Test it
+## 6. Test it
 
 `test/db/sync.test.ts`, run by `pnpm test:db`:
 
@@ -298,7 +292,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { AuthedUser } from '@/lib/auth/session'
 import { createNote } from '@/lib/notes/service'
-import { createNotesSync } from '@/lib/notes/sync'
+import { createSync } from '@/lib/tideline/server'
 import { closeTestDb, makeUser, testDb } from './helpers'
 
 afterAll(closeTestDb)
@@ -309,7 +303,7 @@ async function setup() {
   const a = await makeUser(db, 'a')
   const b = await makeUser(db, 'b')
   const users: Record<string, AuthedUser> = { [a.id]: a, [b.id]: b }
-  const sync = createNotesSync(db, async (req) => users[req.headers.get('x-user') ?? ''] ?? null)
+  const sync = createSync(db, async (req) => users[req.headers.get('x-user') ?? ''] ?? null)
   const call = (as: string, path: string, body?: unknown) =>
     (body ? sync.POST : sync.GET)(
       new Request(`http://app.test/api/tideline${path}`, {
@@ -369,51 +363,48 @@ describe('notes sync', () => {
 })
 ```
 
-## 6. Convert the notes list
+## 7. Convert the notes list
 
 The page becomes a shell that hands the user's id to a client component; the list and the form read and write the browser's copy. The detail page, `/notes/[id]`, stays as it is: its Server Action goes through `updateNote`, so a status change shows in the list live.
 
-New: `app/(app)/notes/tideline.ts`, the browser's half of the contract. Its row shape matches `rows` in `sync.ts`; each applier shows a command's result before the server answers:
+`lib/tideline/client.tsx`, which init wrote, is the browser's half of the contract. Swap its example kind and command for the notes': the row shape matches `rows` in `lib/tideline/server.ts`, and each applier shows a command's result before the server answers. Then `pnpm format`, so it takes the repo's style.
 
-```ts
-import { collection, type ApplierTx } from '@tideline/client'
-import { createTideline } from '@tideline/react'
-import type { NoteStatus } from '@/lib/notes/schemas'
+```diff
+ import { useEffect, useState, type ReactNode } from "react";
++import type { NoteStatus } from "@/lib/notes/schemas";
+@@
+-/** An example row as the browser holds it. TODO: the shape your server's rows hook sends. */
+-export interface Item {
+-  title: string;
+-  created_at: string;
+-}
++/** A note as the browser holds it: lib/tideline/server.ts's `rows` sends this shape. */
++export type SyncedNote = { title: string; body: string; status: NoteStatus; created_at: string };
 
-/** A note as the browser holds it: lib/notes/sync.ts's `rows` sends this shape. */
-type SyncedNote = { title: string; body: string; status: NoteStatus; created_at: string }
+-export const collections = { item: collection<Item>() };
++export const collections = { note: collection<SyncedNote>() };
+ type Tx = ApplierTx<typeof collections>;
 
-export const collections = { note: collection<SyncedNote>() }
-type Tx = ApplierTx<typeof collections>
-
-/** Each command's instant local result; the server's answer replaces it (lib/notes/sync.ts). */
-export const appliers = {
-  // Pure: the caller stamps created_at when it makes the command.
-  'notes.create': (
-    tx: Tx,
-    args: { id: string; title: string; body: string; created_at: string },
-  ) =>
-    tx.put('note', args.id, {
-      title: args.title,
-      body: args.body,
-      status: 'draft',
-      created_at: args.created_at,
-    }),
-  'notes.update': (tx: Tx, { id, ...patch }: { id: string } & Partial<SyncedNote>) => {
-    const note = tx.get('note', id)
-    if (!note) throw new Error('No such note.')
-    tx.put('note', id, { ...note.data, ...patch })
-  },
-  'notes.delete': (tx: Tx, args: { id: string }) => tx.delete('note', args.id),
-}
-
-/** Bump it when SyncedNote changes shape: every browser drops its copy and pulls again. */
-export const SCHEMA_HASH = '1'
-
-export const { Provider, useCollection, useCommand, useSyncStatus } = createTideline({
-  collections,
-  appliers,
-})
+ /** Each command's instant local result; the server's answer replaces it. */
+ export const appliers = {
+-  // Pure: the caller stamps id and created_at when it makes the command.
+-  "items.create": (tx: Tx, args: { id: string; title: string; created_at: string }) =>
+-    tx.put("item", args.id, { title: args.title, created_at: args.created_at }),
++  // Pure: the caller stamps id and created_at when it makes the command.
++  "notes.create": (tx: Tx, args: { id: string; title: string; body: string; created_at: string }) =>
++    tx.put("note", args.id, {
++      title: args.title,
++      body: args.body,
++      status: "draft",
++      created_at: args.created_at,
++    }),
++  "notes.update": (tx: Tx, { id, ...patch }: { id: string } & Partial<SyncedNote>) => {
++    const note = tx.get("note", id);
++    if (!note) throw new Error("No such note.");
++    tx.put("note", id, { ...note.data, ...patch });
++  },
++  "notes.delete": (tx: Tx, args: { id: string }) => tx.delete("note", args.id),
+ };
 ```
 
 New: `app/(app)/notes/synced-notes.tsx` opens the copy and renders the list:
@@ -421,63 +412,24 @@ New: `app/(app)/notes/synced-notes.tsx` opens the copy and renders the list:
 ```tsx
 'use client'
 
-import { openClient, type Client } from '@tideline/client'
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { NoteForm } from '@/app/(app)/notes/note-form'
-import {
-  appliers,
-  collections,
-  Provider,
-  SCHEMA_HASH,
-  useCollection,
-  useSyncStatus,
-} from '@/app/(app)/notes/tideline'
+import { TidelineSync, useCollection, useSyncStatus } from '@/lib/tideline/client'
 
-/** Opens this user's local copy of their notes and keeps it synced. */
+/** This user's local copy of their notes, kept synced. One scope per user, and one local
+ * database per user, so a shared browser never shows one user another's notes. */
 export function SyncedNotes({ userId }: { userId: string }) {
-  const [client, setClient] = useState<Client>()
-  const [failed, setFailed] = useState<string>()
-  useEffect(() => {
-    let opened: Client | undefined
-    let gone = false
-    void openClient({
-      // One local database per user, so a shared browser never shows one user another's notes.
-      name: `notes-${userId}`,
-      schemaHash: SCHEMA_HASH,
-      url: '/api/tideline',
-      scopes: [userId],
-      collections,
-      appliers,
-    }).then(
-      (c) => {
-        if (gone) c.close()
-        else setClient((opened = c))
-      },
-      // No IndexedDB (a private window in some browsers), or no Web Locks
-      // (a page that isn't a secure context: https, or localhost).
-      (error: unknown) => setFailed(error instanceof Error ? error.message : String(error))
-    )
-    return () => {
-      gone = true
-      opened?.close()
-    }
-  }, [userId])
-
-  if (failed)
-    return (
-      <p role="alert" className="text-sm text-destructive">
-        The offline copy did not open: {failed}
-      </p>
-    )
-  if (!client) return <p className="text-sm text-muted-foreground">Loading notes…</p>
   return (
-    <Provider client={client}>
+    <TidelineSync
+      userId={userId}
+      scopes={[userId]}
+      fallback={<p className="text-sm text-muted-foreground">Loading notes…</p>}
+    >
       <NoteForm scope={userId} />
       <NotesList />
-    </Provider>
+    </TidelineSync>
   )
 }
 
@@ -541,7 +493,7 @@ import { useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { useCommand } from '@/app/(app)/notes/tideline'
+import { useCommand } from '@/lib/tideline/client'
 import { createNoteSchema } from '@/lib/notes/schemas'
 
 export function NoteForm({ scope }: { scope: string }) {
@@ -633,7 +585,7 @@ In `app/(app)/notes/actions.ts`, delete `createNoteAction` and `CreateNoteState`
 
 The browser's copy needs IndexedDB and Web Locks, so the page must be a secure context: `https`, or `localhost` in development. Anywhere else the copy does not open and the page says why.
 
-## 7. Check it
+## 8. Check it
 
 - `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm test:db`, `pnpm build` and `pnpm test:e2e` pass. The e2e specs drive this page through the same labels and test ids; start the app first (`playwright.config.ts` starts none).
 - `pnpm dev`, sign up, open `/notes` in two browser windows (or a normal and a private one, signed in as the same user). A note added in one shows in the other within a couple of seconds, with no reload.
@@ -641,4 +593,4 @@ The browser's copy needs IndexedDB and Web Locks, so the page must be a secure c
 
 ## The next resource
 
-Each further resource repeats steps 2 (its backfill), 3, 4 and 6: `recordChange` in its services, a `rows` branch and its commands in `sync.ts`, and a collection with its appliers in the browser. Bump `SCHEMA_HASH` whenever a synced row's shape changes. One app has one route: when a second resource syncs, both share one `createTideline` (their `rows` switch on `kind`, their commands sit in one registry).
+Each further resource repeats steps 4 to 7: its backfill, `recordChange` in its services, a `rows` branch and its commands in `lib/tideline/server.ts`, and a collection with its appliers in `lib/tideline/client.tsx`. Bump `SCHEMA_HASH` whenever a synced row's shape changes. One app has one route: when a second resource syncs, both share one `createTideline` (their `rows` switch on `kind`, their commands sit in one registry).

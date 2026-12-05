@@ -13,7 +13,6 @@
     "test": "pnpm -r test && vitest run --dir scripts",
     "conformance": "node packages/protocol/src/bin/conformance.ts",
     "reference-server": "node packages/protocol/src/bin/reference-server.ts",
-    "vendor": "node packages/protocol/src/bin/vendor.ts",
     "pack:check": "node scripts/pack-check.ts",
     "changeset": "node scripts/release.ts changeset"
   },

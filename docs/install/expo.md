@@ -4,19 +4,13 @@ An Expo app keeps its copy in SQLite instead of IndexedDB. The server side is un
 
 Unlike the keel and skiff guides, this one is not replayed on a fresh app (there is no Expo template yet). What is checked: `packages/client/src/client.test.ts` opens a client on this driver, with no Web Locks and no BroadcastChannel as on React Native, and syncs a command through it.
 
-## 1. Copy tideline in
-
-In a clean checkout of tideline on `beta`, after `pnpm install` there:
+## 1. Install the packages
 
 ```sh
-pnpm vendor <app>/vendor/tideline protocol client react
+npx expo install @tideline/client @tideline/react expo-sqlite
 ```
 
-Then, in the app, install the SQLite driver's database:
-
-```sh
-npx expo install expo-sqlite
-```
+Add `@tideline/*` to the app's Dependabot config as one group, as the [keel](keel.md) and [skiff](skiff.md) guides do, and read [Upgrading](upgrading.md) before a bump: a phone keeps its old client until the person installs the new build.
 
 ## 2. Pass the SQLite driver to `openClient`
 

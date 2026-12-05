@@ -12,7 +12,18 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { fixtures, postgresUrl, redisUrl, repo, run, template, tideline, tree } from "./scratch.ts";
+import {
+  fixtures,
+  guideInstall,
+  postgresUrl,
+  published,
+  redisUrl,
+  repo,
+  run,
+  template,
+  tideline,
+  tree,
+} from "./scratch.ts";
 
 const source = await template("keel", [postgresUrl, redisUrl]);
 const skip = "skip" in source && source.skip;
@@ -44,19 +55,23 @@ describe.skipIf(Boolean(skip))("tideline init on keel", { timeout: 15 * 60_000 }
   });
 
   it("syncs widgets once the hooks are filled", () => {
+    // The guide's install commands, from the registries.
+    if (published) for (const cmd of guideInstall("keel", published)) run(cmd, root);
     run("uv sync --frozen", api);
     run("uv run --no-sync ruff check config && uv run --no-sync ruff format --check config", api);
 
-    // The package it prints to install, from this checkout (it isn't published yet).
-    const wheels = mkdtempSync(join(tmpdir(), "tideline-init-wheel-"));
-    run(`uv build --wheel --out-dir "${wheels}"`, join(repo, "adapters/django"));
-    run(
-      `uv pip install "${join(
-        wheels,
-        readdirSync(wheels).find((f) => f.endsWith(".whl"))!,
-      )}"`,
-      api,
-    );
+    if (!published) {
+      // The package it prints to install, from this checkout.
+      const wheels = mkdtempSync(join(tmpdir(), "tideline-init-wheel-"));
+      run(`uv build --wheel --out-dir "${wheels}"`, join(repo, "adapters/django"));
+      run(
+        `uv pip install "${join(
+          wheels,
+          readdirSync(wheels).find((f) => f.endsWith(".whl"))!,
+        )}"`,
+        api,
+      );
+    }
 
     copyFileSync(join(fixtures("keel"), "tideline.py"), join(api, "config/tideline.py"));
     const settings = join(api, "config/settings/base.py");

@@ -1,7 +1,9 @@
 // Shared by the scripted runs of `tideline init` on scratch copies of Ollie's templates (keel,
 // skiff). Each run skips, saying why, when its template or its database can't be reached.
+// TIDELINE_PUBLISHED=<version> runs each install guide (docs/install/) as written instead: its
+// install commands and `pnpm dlx @tideline/cli init`, all from the registries at that version.
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -25,7 +27,40 @@ export function run(cmd: string, cwd: string, env: Record<string, string> = {}):
   return out;
 }
 
-export const tideline = (args: string, cwd: string) => run(`node "${bin}" ${args}`, cwd);
+/** `v` when it is a release version (it goes into shell commands), undefined when unset. */
+export function version(v: string | undefined): string | undefined {
+  if (v && !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(v))
+    throw new Error(`TIDELINE_PUBLISHED: not a version: ${v}`);
+  return v || undefined;
+}
+
+/** The released version to run the guides against, or undefined for this checkout. */
+export const published = version(process.env.TIDELINE_PUBLISHED);
+
+export const tideline = (args: string, cwd: string) =>
+  run(published ? `pnpm dlx @tideline/cli@${published} ${args}` : `node "${bin}" ${args}`, cwd);
+
+/** Guide `name`'s install commands (the sh block under "1. Install the packages"), each package
+ * pinned to `version`. */
+export const guideInstall = (name: string, version: string): string[] =>
+  installCommands(readFileSync(join(repo, `docs/install/${name}.md`), "utf8"), version, name);
+
+/** The commands in `guide`'s first sh block under "1. Install the packages", up to the next `## `
+ * heading, comment lines dropped and each package pinned to `version`. */
+export function installCommands(guide: string, version: string, name = "guide"): string[] {
+  const section = guide.split(/^## /m).find((s) => s.startsWith("1. Install the packages\n"));
+  const block = section && /^```sh\n([\s\S]*?)^```/m.exec(section)?.[1];
+  if (!block) throw new Error(`${name}: no sh block under "1. Install the packages"`);
+  return block
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line) =>
+      line
+        .replace(/(@tideline\/[\w-]+)/g, `$1@${version}`)
+        .replace(/\btideline-django\b/g, `tideline-django==${version}`),
+    );
+}
 
 /** Everything git sees in `dir`: tracked changes and new files, contents included. */
 export const tree = (dir: string) => run("git add -A && git diff --cached --binary HEAD", dir);
