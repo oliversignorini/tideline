@@ -81,7 +81,7 @@ def test_the_whole_suite_passes(demo: str) -> None:
             **os.environ,
             "TIDELINE_SKIP_CHECKS": "filtered pull,revoked row,granted row,unseen row write,"
             "windowed bootstrap,entering a window,leaving a window,on-demand fetch,unasked kind,"
-            "compacted bootstrap,tombstone horizon",
+            "compacted bootstrap,re-created row,tombstone horizon",
         },
         capture_output=True,
         text=True,

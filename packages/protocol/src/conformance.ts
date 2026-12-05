@@ -63,7 +63,7 @@ export const PARTIAL_CHECKS = [
  * The compacted log checks (#52), for an adapter that skips them until its log holds one entry per
  * row and its demo has `notes.prune_tombstones`.
  */
-export const COMPACTION_CHECKS = ["compacted bootstrap", "tombstone horizon"];
+export const COMPACTION_CHECKS = ["compacted bootstrap", "re-created row", "tombstone horizon"];
 
 export interface CheckResult {
   name: string;
@@ -687,19 +687,6 @@ export async function runConformance(
           page = next;
         }
         expect(onPages === 1, "a row changed many times must be on one page of a catch-up");
-        // A row re-created after a delete is born again at the re-create, though readers' older
-        // visibility entries for it outlive the delete: a reader past the delete never held it.
-        const reborn = create("hidden, deleted, made again");
-        await commit(scopeA, reborn);
-        await commit(scopeA, hide(noteId(reborn)));
-        const [deleted] = await commit(scopeA, del(noteId(reborn)));
-        await commit(scopeA, { ...create("again"), args: { id: noteId(reborn), title: "again" } });
-        await commit(scopeA, hide(noteId(reborn)));
-        const after = await drain(reader, scopeA, deleted!.seq, epoch!);
-        expect(
-          !after.rows.includes(noteId(reborn)) && !after.deleted.includes(noteId(reborn)),
-          "a row re-created after a reader's since must reach them as nothing when hidden again",
-        );
       },
     ],
     [
@@ -716,6 +703,25 @@ export async function runConformance(
           "a client behind by several changes must still get every delete among them",
         );
         expect(page.rows.includes(noteId(held)), "and every change");
+      },
+    ],
+    [
+      "re-created row",
+      async () => {
+        // Born again at the re-create, though the readers' visibility entries from before the
+        // delete outlive it: a reader past the delete never held the row.
+        const epoch = await epochOf(scopeA);
+        const reborn = create("hidden, deleted, made again");
+        await commit(scopeA, reborn);
+        await commit(scopeA, hide(noteId(reborn)));
+        const [deleted] = await commit(scopeA, del(noteId(reborn)));
+        await commit(scopeA, { ...create("again"), args: { id: noteId(reborn), title: "again" } });
+        await commit(scopeA, hide(noteId(reborn)));
+        const after = await drain(reader, scopeA, deleted!.seq, epoch);
+        expect(
+          !after.rows.includes(noteId(reborn)) && !after.deleted.includes(noteId(reborn)),
+          "a row re-created after a reader's since must reach them as nothing when hidden again",
+        );
       },
     ],
     [
