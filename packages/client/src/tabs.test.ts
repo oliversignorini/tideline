@@ -337,6 +337,35 @@ it("fetches through the leader what a follower reads on demand, and shows it in 
   await context.close();
 }, 60_000);
 
+it("tells a follower when the leader has pulled a reloading kind again", async () => {
+  await elsewhere(crypto.randomUUID(), "before the reload");
+  const context = await browser.newContext();
+  const old = await context.newPage();
+  await open(old, [], "?note_hash=1");
+  await shows(old, "before the reload");
+  await old.close();
+
+  // The new hash's pull of note waits until the follower has opened and seen it reloading.
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await context.route(/kinds=note/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  const [first, second] = [await context.newPage(), await context.newPage()];
+  await open(first, [], "?note_hash=2");
+  await first.waitForFunction(() => client.leading());
+  await open(second, [], "?note_hash=2");
+  const loaded = (page: Page) => page.evaluate(() => client.store.collection("note").read().loaded);
+  expect(await loaded(second)).toBe(false);
+  release();
+  await shows(first, "before the reload");
+  await second.waitForFunction(() => client.store.collection("note").read().loaded);
+  await shows(second, "before the reload");
+  expect(pageErrors).toEqual([]);
+  await context.close();
+}, 60_000);
+
 it("shows a tab opened after the leader's 426 the protocol mismatch", async () => {
   const context = await browser.newContext();
   const first = await context.newPage();
