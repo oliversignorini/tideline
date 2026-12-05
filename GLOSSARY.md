@@ -14,6 +14,8 @@
 - **Partial pull**: a pull naming `kinds` or `windows`; it sends nothing of any other kind (D23).
 - **Fetch**: `POST fetch`, the rows of an on-demand kind by `{kind, id}` or `{kind, field, value}` (D23).
 - **Set held in full** (or **record**): a set the browser knows it holds completely, a kind, a window or a fetched key, so a read of it is answered locally; recorded on disk (D23).
+- **Schema hash**: the app's word for the shape of its local copy, one string or one per kind; a changed hash clears what it covers (D14, D24).
+- **Reloading kind**: a kind cleared for a changed schema hash and pulled again alone from 0; it reads "not loaded" until caught up in every scope (D24).
 - **Bootstrap group**: the eager and windowed kinds of one priority, bootstrapped together and readable once caught up while later groups still arrive (D23).
 - **Sync status**: online, the commands the server has not answered, and the syncing tab's last round error. Every tab has one; followers hear the error from the leader.
 - **Visibility**: whether one caller may see one row of a scope they read, as the host's row hook answers it. Pull leaves out what the caller may not see (D19).
