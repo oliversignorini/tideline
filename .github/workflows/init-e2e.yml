@@ -13,9 +13,17 @@ on:
       - "packages/**"
       - "adapters/django/**"
       - "adapters/drizzle/**"
+      - "docs/install/**"
       - "pnpm-lock.yaml"
       - ".github/workflows/init-e2e.yml"
+  # After a release (docs/releasing.md): run each install guide as written against that version
+  # from the registries. Left empty, it runs this checkout as a pull request does.
   workflow_dispatch:
+    inputs:
+      published:
+        description: "Released version to run the install guides against (e.g. 0.1.0)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -53,4 +61,5 @@ jobs:
           # The job context (service ports) is only readable at step level.
           TIDELINE_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
           TIDELINE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
+          TIDELINE_PUBLISHED: ${{ inputs.published }}
         run: pnpm --filter @tideline/cli exec vitest run e2e

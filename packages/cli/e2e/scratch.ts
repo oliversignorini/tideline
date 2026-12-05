@@ -35,14 +35,19 @@ export const tideline = (args: string, cwd: string) =>
 
 /** Guide `name`'s install commands (the sh block under "1. Install the packages"), each package
  * pinned to `version`. */
-export function guideInstall(name: string, version: string): string[] {
-  const guide = readFileSync(join(repo, `docs/install/${name}.md`), "utf8");
-  const block = /^## 1\. Install the packages\n[\s\S]*?```sh\n([\s\S]*?)```/m.exec(guide)?.[1];
-  if (!block)
-    throw new Error(`docs/install/${name}.md: no sh block under "1. Install the packages"`);
+export const guideInstall = (name: string, version: string): string[] =>
+  installCommands(readFileSync(join(repo, `docs/install/${name}.md`), "utf8"), version, name);
+
+/** The commands in `guide`'s first sh block under "1. Install the packages", up to the next `## `
+ * heading, comment lines dropped and each package pinned to `version`. */
+export function installCommands(guide: string, version: string, name = "guide"): string[] {
+  const section = guide.split(/^## /m).find((s) => s.startsWith("1. Install the packages\n"));
+  const block = section && /^```sh\n([\s\S]*?)^```/m.exec(section)?.[1];
+  if (!block) throw new Error(`${name}: no sh block under "1. Install the packages"`);
   return block
-    .trim()
     .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
     .map((line) =>
       line
         .replace(/(@tideline\/[\w-]+)/g, `$1@${version}`)

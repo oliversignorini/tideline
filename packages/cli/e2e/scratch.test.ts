@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { installCommands } from "./scratch.ts";
 
-const guide = (body: string) => `# Guide\n\n## 1. Install the packages\n\n${body}\n## 2. Run init\n`;
+const guide = (body: string) =>
+  `# Guide\n\n## 1. Install the packages\n\n${body}\n## 2. Run init\n`;
 
 describe("installCommands", () => {
   it("pins each package in the section's sh block and skips comments", () => {
