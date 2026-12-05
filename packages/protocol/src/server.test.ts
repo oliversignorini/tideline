@@ -867,6 +867,18 @@ describe("compaction", () => {
     expect((await pull("cat", { scope: "b" })).deleted).toEqual([]);
   });
 
+  it("logs a deleted then re-created row as new, so a reader that never held it gets no tombstone when it is hidden", async () => {
+    const id = await create("b"); // seq 1
+    await push("ann", "b", [cmd("notes.delete", { id })]); // seq 2
+    expect(await pull("cat", { scope: "b", since: 2, epoch: "e1" })).toMatchObject({ rows: [] });
+    await push("ann", "b", [cmd("notes.create", { id, title: "again" })]); // seq 3
+    await push("ann", "b", [cmd("notes.hide_from", { id, user: "cat" })]); // seq 4
+    expect(await pull("cat", { scope: "b", since: 2, epoch: "e1" })).toMatchObject({
+      rows: [],
+      deleted: [],
+    });
+  });
+
   it("prunes tombstones and visibility entries, resetting a client older than the last one pruned", async () => {
     const live = await create("b", "live");
     const doomed = await create("b", "doomed");
