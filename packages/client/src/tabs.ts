@@ -41,7 +41,8 @@ export interface Client {
    * hover or a route change. A later read of it sends nothing, and asking again while it loads
    * gives the same promise. Rejects when its own fetch fails (the load is retried on the
    * backoff; a round that fails before the fetch is sent doesn't count) or the server refuses
-   * the key, and at once for an on-demand kind without a key, which never loads.
+   * the key, and at once for an on-demand kind without a key, which never loads; those two
+   * give the same rejected promise every time.
    */
   prefetch(kind: string, key?: Key): Promise<void>;
   /** Whether this tab is the one syncing. */
@@ -304,6 +305,13 @@ export async function openClient({
   const loadKey = (kind: string, key?: Key) => `${kind} ${key ? keyString(key) : ""}`;
   const loads = new Map<string, { promise: Promise<void>; fail: (error: unknown) => void }>();
   const refusals = new Map<string, unknown>();
+  // One rejected promise per refused set: a suspended render sees it settle once, then throws.
+  const refused = new Map<string, Promise<void>>();
+  const refuse = (k: string, error: unknown) => {
+    let promise = refused.get(k);
+    if (!promise) refused.set(k, (promise = Promise.reject(error)));
+    return promise;
+  };
   const fetchFailed = (asks: { kind: string; key: Key }[], error: unknown) => {
     for (const { kind, key } of asks) {
       const k = loadKey(kind, key);
@@ -464,9 +472,12 @@ export async function openClient({
     },
     prefetch(kind, key) {
       if (!key && collections[kind]?.load?.mode === "on_demand")
-        return Promise.reject(new Error(`An on-demand kind loads by key: give "${kind}" one.`));
+        return refuse(
+          loadKey(kind),
+          new Error(`An on-demand kind loads by key: give "${kind}" one.`),
+        );
       const k = loadKey(kind, key);
-      if (refusals.has(k)) return Promise.reject(refusals.get(k));
+      if (refusals.has(k)) return refuse(k, refusals.get(k));
       const pending = loads.get(k);
       if (pending) return pending.promise;
       const collection = store.collection(kind);
