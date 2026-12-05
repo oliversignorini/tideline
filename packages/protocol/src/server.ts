@@ -465,7 +465,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
   }
 
   /**
-   * Logs a change at the next seq in place of the row's last entry (D24), so the log holds each
+   * Logs a change at the next seq in place of the row's last entry (D25), so the log holds each
    * row once; a visibility entry replaces only the same row's for the same user. `fresh`: the
    * row is new (or re-created after a delete), so no client could hold it before this seq.
    */
