@@ -24,13 +24,15 @@ const appliers = {
 
 const client = await openClient({
   name: `tideline-${userId}`, // one local database per user
-  schemaHash: { note: "1" }, // one entry per synced kind; bump one when its shape changes: only it reloads
+  schemaHash: "1", // bump it when the local shape changes: the local copy clears and pulls again
   url: "/api/tideline", // where your server adapter is mounted
   scopes: [orgId],
   collections,
   appliers,
 });
 ```
+
+`schemaHash` can also be one entry per synced kind (`{ note: "1", task: "1" }`): bumping one clears and pulls again only that kind. That pulls with `kinds=` (protocol D23), which needs an adapter that accepts kinds; none in this repo does yet, so keep a string until yours does.
 
 Most apps use it through [`@tideline/react`](https://www.npmjs.com/package/@tideline/react) or [`@tideline/vue`](https://www.npmjs.com/package/@tideline/vue). In Expo, pass `storage: await openSqliteStorage(db)` with an expo-sqlite database.
 
