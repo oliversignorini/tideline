@@ -84,6 +84,7 @@ async function open({
   schemaHash = "h1",
   scopes = ["a"],
   user = "ann",
+  slowDisk = 0,
 }: {
   server?: Server;
   name?: string;
@@ -93,8 +94,21 @@ async function open({
   user?: string;
   /** Holds back pulls whose query matches, until the promise settles. */
   hold?: { match: RegExp; until: Promise<void> };
+  /** Makes every disk write take this many ms longer, as on a loaded CI runner. */
+  slowDisk?: number;
 }) {
-  const disk = counting(await openIndexedDbStorage(name));
+  const idb = await openIndexedDbStorage(name);
+  const disk = counting(
+    slowDisk
+      ? {
+          ...idb,
+          write: async (ops) => {
+            await new Promise((r) => setTimeout(r, slowDisk));
+            return idb.write(ops);
+          },
+        }
+      : idb,
+  );
   const store = await openLocalStore({ storage: disk.storage, schemaHash, collections });
   const outbox = await openOutbox(disk.storage);
   const commands = openCommands({ store, outbox, appliers });
@@ -287,6 +301,7 @@ describe("an on-demand kind", () => {
     const c = await open({
       server,
       collections: { note: collection({ mode: "on_demand", max: 2 }) },
+      slowDisk: 100, // a read by id is loaded once its row lands, two writes before the eviction
     });
     const notes = c.store.collection("note");
     for (const id of [N1, N2, N3]) {
