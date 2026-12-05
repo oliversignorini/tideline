@@ -308,6 +308,7 @@ describe("an on-demand kind", () => {
       notes.read({ id });
       await vi.waitFor(() => expect(notes.read({ id }).loaded).toBe(true));
     }
+    await c.sync.sync(); // the round that fetched N3 records its set, and evicts, after the row lands
 
     expect(
       notes
