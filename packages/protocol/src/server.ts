@@ -101,6 +101,8 @@ export interface LogEntry extends RowRef {
   born: number;
   /** Renumbered by the last prune: the seq it had, which a cursor at or past it already holds. */
   prev?: number;
+  /** The row's `born` before the last prune, for a cursor from before it. */
+  prevBorn?: number;
   for?: string;
 }
 
@@ -311,7 +313,7 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     const page = after.slice(0, q.limit ?? 500);
     const has_more = after.length > page.length;
     // Nothing left past the page: the caller has seen the scope to its position.
-    const seq = has_more ? page.at(-1)!.seq : s.seq;
+    const seq = has_more ? (page.at(-1)?.seq ?? since) : s.seq;
     // Each row the page names, and whether a visibility entry names it to this caller.
     const named = new Map<string, boolean>();
     // A partial pull: kinds held whole, and each windowed kind's windows.
@@ -332,7 +334,8 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
       if (!wanted(e.kind)) continue;
       const k = key(e.kind, e.id);
       // The caller could hold the row only if it was logged at or before `since`.
-      named.set(k, named.get(k) || (e.for === user && e.born <= since));
+      const born = since <= s.renumbered ? e.prevBorn : e.born;
+      named.set(k, named.get(k) || (e.for === user && born !== undefined && born <= since));
     }
     const rows: PullResponse["rows"] = [];
     const deleted: PullResponse["deleted"] = [];
@@ -466,11 +469,21 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
    */
   function log(s: ScopeSnapshot, row: StoredRow, forUser?: string) {
     const ofRow = (e: LogEntry) => e.kind === row.kind && e.id === row.id;
-    const born = s.log.find(ofRow)?.born ?? s.seq + 1;
+    const prior = s.log.find(ofRow);
+    const born = prior?.born ?? s.seq + 1;
+    const prevBorn = prior?.prevBorn;
     const last = s.log.findIndex((e) => ofRow(e) && e.for === forUser);
     if (last >= 0) s.log.splice(last, 1);
     const { kind, id, version } = row;
-    s.log.push({ kind, id, version, seq: ++s.seq, born, ...(forUser && { for: forUser }) });
+    s.log.push({
+      kind,
+      id,
+      version,
+      seq: ++s.seq,
+      born,
+      ...(prevBorn !== undefined && { prevBorn }),
+      ...(forUser && { for: forUser }),
+    });
   }
 
   /** Visibility entries, at each row's current version; none for a row that never existed. */
@@ -604,11 +617,15 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     pruneTombstones(scope) {
       const s = state(scope);
       const removal = (e: LogEntry) => e.for !== undefined || !s.rows.get(key(e.kind, e.id))?.data;
+      if (!s.log.some(removal)) return;
       for (const e of s.log) if (removal(e)) s.horizon = Math.max(s.horizon, e.seq);
       // Every kept entry moves past every cursor handed out so far: a bootstrap's cursor then never
-      // sits below the horizon, where it would look like an old client's and reset forever.
+      // sits below the horizon, where it would look like an old client's and reset forever. Only
+      // the row's own entry is kept, so a cursor after the prune holds the row once past it.
       s.renumbered = s.seq;
-      s.log = s.log.filter((e) => !removal(e)).map((e) => ({ ...e, prev: e.seq, seq: ++s.seq }));
+      s.log = s.log
+        .filter((e) => !removal(e))
+        .map((e) => ({ ...e, prev: e.seq, prevBorn: e.born, seq: ++s.seq, born: s.seq }));
       if (s.seq > s.renumbered) moved(scope);
     },
     snapshot: (scope) => structuredClone(state(scope)),

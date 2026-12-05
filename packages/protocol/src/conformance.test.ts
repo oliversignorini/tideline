@@ -667,11 +667,7 @@ describe("conformance", () => {
   );
 
   broken.push(
-    [
-      "a log that keeps an entry per change, not per row",
-      "compacted bootstrap",
-      (s) => everyEntry()(s),
-    ],
+    ["a log that keeps an entry per change, not per row", "compacted bootstrap", everyEntry()],
     [
       "a log that drops a tombstone once a later change lands",
       "delete while behind",
