@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, expect, it } from "vitest";
 
-import { PARTIAL_CHECKS, VISIBILITY_CHECKS, runConformance } from "@tideline/protocol/conformance";
+import {
+  COMPACTION_CHECKS,
+  PARTIAL_CHECKS,
+  VISIBILITY_CHECKS,
+  runConformance,
+} from "@tideline/protocol/conformance";
 
 const context = fileURLToPath(new URL(".", import.meta.url));
 const image = "tideline-laravel-demo";
@@ -34,11 +39,11 @@ async function serve() {
 }
 
 it("passes the full conformance suite", { timeout: 600_000 }, async () => {
-  // Per-row visibility (#48) and partial sync (#50) are not in this adapter yet: #91 and #102 drop these skips.
+  // Per-row visibility (#48) and partial sync (#50) are not in this adapter yet: #91 and #102 drop these skips; the compacted log (#52), #127.
   const results = await runConformance(await serve(), {
-    skip: [...VISIBILITY_CHECKS, ...PARTIAL_CHECKS],
+    skip: [...VISIBILITY_CHECKS, ...PARTIAL_CHECKS, ...COMPACTION_CHECKS],
   });
   expect(results.filter((r) => !r.ok)).toEqual([]);
   // Every check ran: the list in packages/protocol/src/conformance.test.ts.
-  expect(results).toHaveLength(14);
+  expect(results).toHaveLength(15);
 });

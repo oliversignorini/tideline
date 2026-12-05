@@ -5,7 +5,7 @@ import { runConformance, type CheckResult } from "./conformance.ts";
 import { createDemoServer } from "./demo.ts";
 import { MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_COMMANDS } from "./index.ts";
 import type { PullResponse } from "./index.ts";
-import type { ReferenceServer, ReferenceServerOptions } from "./server.ts";
+import type { LogEntry, ReferenceServer, ReferenceServerOptions, ScopeSnapshot } from "./server.ts";
 
 const BASE = "http://demo";
 
@@ -85,6 +85,32 @@ function stickyDone(): NonNullable<ReferenceServerOptions["windows"]> {
   };
 }
 
+/** After every push, its scope's state rewritten by `edit` and put back under the same epoch. */
+const afterPush =
+  (edit: (snap: ScopeSnapshot, scope: string) => void) =>
+  (s: ReferenceServer): typeof fetch =>
+  async (input, init) => {
+    const req = new Request(input, init);
+    const res = await s.handle(req.clone());
+    if (!req.url.endsWith("/push") || res.status !== 200) return res;
+    const { scope } = await req.json();
+    const snap = s.snapshot(scope);
+    edit(snap, scope);
+    s.restore(scope, snap, { keepEpoch: true });
+    return res;
+  };
+
+/** A log that keeps every entry it ever wrote, as one without compaction does. */
+function everyEntry() {
+  const kept = new Map<string, Map<number, LogEntry>>();
+  return afterPush((snap, scope) => {
+    const log = kept.get(scope) ?? new Map<number, LogEntry>();
+    kept.set(scope, log);
+    for (const e of snap.log) log.set(e.seq, e);
+    snap.log = [...log.values()].sort((x, y) => x.seq - y.seq);
+  });
+}
+
 /** Answers a 400 on `path` with a 500, as an adapter that crashes on bad input would. */
 const crashOn400 = (path: string) => async (req: Request, res: Response) =>
   new URL(req.url).pathname.endsWith(path) && res.status === 400
@@ -113,6 +139,9 @@ describe("conformance", () => {
       "leaving a window",
       "on-demand fetch",
       "unasked kind",
+      "compacted bootstrap",
+      "delete while behind",
+      "tombstone horizon",
       "batch too large",
       "invalid input",
       "protocol version",
@@ -128,7 +157,7 @@ describe("conformance", () => {
     expect(failed(results)).toEqual([]);
     expect(results.map((r) => r.name)).not.toContain("revoked row");
     expect(results.map((r) => r.name)).not.toContain("granted row");
-    expect(results).toHaveLength(21);
+    expect(results).toHaveLength(24);
     await expect(runConformance(BASE, { fetch, skip: ["revoked rows"] })).rejects.toThrow(
       "no such checks to skip: revoked rows",
     );
@@ -190,7 +219,7 @@ describe("conformance", () => {
     ],
     [
       "a pull that drops tombstones",
-      "tombstones",
+      ["tombstones", "delete while behind"],
       // The writer's whole pulls only: other readers' tombstones belong to the revoked row check,
       // a windowed pull's to leaving a window.
       (s) =>
@@ -203,7 +232,7 @@ describe("conformance", () => {
     ],
     [
       "a pull that never resets",
-      "epoch reset",
+      ["epoch reset", "tombstone horizon"],
       (s) =>
         fetcher(
           s,
@@ -592,15 +621,14 @@ describe("conformance", () => {
           const url = new URL(req.url);
           const since = Number(url.searchParams.get("since") ?? 0);
           if (!url.searchParams.has("windows") || !since || res.status !== 200) return res;
-          // The rows the log named up to `since`: what a client could have held before it.
-          const early = new URL(url);
-          for (const k of ["since", "epoch", "windows", "kinds"]) early.searchParams.delete(k);
-          early.searchParams.set("limit", String(since));
-          const before = (await (await s.handle(new Request(early, req))).json()) as {
-            rows: { id: string }[];
-            deleted: { id: string }[];
-          };
-          const ids = new Set([...before.rows, ...before.deleted].map((r) => r.id));
+          // The rows first logged at or before `since`: what a client could have held before it.
+          const scope = url.searchParams.get("scope")!;
+          const ids = new Set(
+            s
+              .snapshot(scope)
+              .log.filter((e) => e.born <= since)
+              .map((e) => e.id),
+          );
           const body = await res.json();
           body.deleted = body.deleted.filter((r: { id: string }) => ids.has(r.id));
           return Response.json(body);
@@ -635,6 +663,27 @@ describe("conformance", () => {
         if (url.pathname.endsWith("/pull")) url.searchParams.delete("kinds");
         return s.handle(new Request(url, init));
       },
+    ],
+  );
+
+  broken.push(
+    ["a log that keeps an entry per change, not per row", "compacted bootstrap", everyEntry()],
+    [
+      "a log that drops a tombstone once a later change lands",
+      "delete while behind",
+      afterPush((snap) => {
+        snap.log = snap.log.filter(
+          (e) =>
+            e.for !== undefined ||
+            snap.rows.get(`${e.kind}:${e.id}`)?.data !== null ||
+            e.seq === snap.seq,
+        );
+      }),
+    ],
+    [
+      "a server that forgets its tombstone horizon",
+      "tombstone horizon",
+      afterPush((snap) => void (snap.horizon = 0)),
     ],
   );
 

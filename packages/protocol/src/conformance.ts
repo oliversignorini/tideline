@@ -59,6 +59,12 @@ export const PARTIAL_CHECKS = [
   "unasked kind",
 ];
 
+/**
+ * The compacted log checks (#52), for an adapter that skips them until its log holds one entry per
+ * row and its demo has `notes.prune_tombstones`.
+ */
+export const COMPACTION_CHECKS = ["compacted bootstrap", "tombstone horizon"];
+
 export interface CheckResult {
   name: string;
   ok: boolean;
@@ -640,6 +646,78 @@ export async function runConformance(
           "a pull must carry nothing of a kind it did not ask for, not even a tombstone",
         );
         expect(page.seq >= last!.seq, "a pull of nothing still moves seq");
+      },
+    ],
+    [
+      "compacted bootstrap",
+      async () => {
+        const [anchor] = await commit(scopeA, create("anchor"));
+        const note = create("v0");
+        await commit(scopeA, note);
+        for (let i = 1; i <= 5; i++) await commit(scopeA, rename(noteId(note), `v${i}`));
+        // Big pages up to the anchor (never past it on a log with an entry per change), then
+        // small ones, so a log that kept every rename would name the note on several pages.
+        const named: PullResponse["rows"] = [];
+        let since = 0;
+        let epoch: string | undefined;
+        for (let pages = 1; ; pages++) {
+          expect(pages <= MAX_PAGES, `still has_more after ${MAX_PAGES} pages`);
+          const limit = since < anchor!.seq ? Math.min(MAX_PULL_LIMIT, anchor!.seq - since) : 2;
+          const page = await a.pull(scopeA, { since, limit, ...(epoch && { epoch }) });
+          expect(!page.reset, "a bootstrap's pages must not reset");
+          named.push(...page.rows.filter((r) => r.id === noteId(note)));
+          ({ seq: since, epoch } = page);
+          if (!page.has_more) break;
+        }
+        expect(
+          named.length === 1,
+          `a row changed many times must be on one page of a bootstrap, not ${named.length}`,
+        );
+        expect(named[0]!.version === 6, "at its current version");
+        // From just before the note, one entry a page: every page past it holds another change.
+        let [pages, onPages] = [0, 0];
+        for (let page = { seq: anchor!.seq, has_more: true }; page.has_more;) {
+          expect(++pages <= MAX_PAGES, `still has_more after ${MAX_PAGES} pages`);
+          const next: PullResponse = await a.pull(scopeA, {
+            since: page.seq,
+            epoch: epoch!,
+            limit: 1,
+          });
+          if (next.rows.some((r) => r.id === noteId(note))) onPages++;
+          page = next;
+        }
+        expect(onPages === 1, "a row changed many times must be on one page of a catch-up");
+      },
+    ],
+    [
+      "delete while behind",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [held, doomed] = [create("held"), create("doomed")];
+        const [, r] = await commit(scopeA, held, doomed);
+        await commit(scopeA, del(noteId(doomed)));
+        await commit(scopeA, rename(noteId(held), "renamed"), create("after"));
+        const page = await drain(a, scopeA, r!.seq, epoch);
+        expect(
+          page.deleted.includes(noteId(doomed)),
+          "a client behind by several changes must still get every delete among them",
+        );
+        expect(page.rows.includes(noteId(held)), "and every change");
+      },
+    ],
+    [
+      "tombstone horizon",
+      async () => {
+        const epoch = await epochOf(scopeA);
+        const [anchor] = await commit(scopeA, create("anchor"));
+        const doomed = create("doomed");
+        await commit(scopeA, doomed);
+        const [gone] = await commit(scopeA, del(noteId(doomed)));
+        await commit(scopeA, { id: uuid(), name: "notes.prune_tombstones", args: {} });
+        const old = await a.pull(scopeA, { since: anchor!.seq, epoch, limit: 1 });
+        expect(old.reset, "a client older than the last pruned tombstone must reset");
+        const seen = await a.pull(scopeA, { since: gone!.seq, epoch, limit: 1 });
+        expect(!seen.reset, "a client that saw the last pruned tombstone must not reset");
       },
     ],
     [

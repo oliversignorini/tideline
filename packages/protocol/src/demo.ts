@@ -85,8 +85,8 @@ const allows = (table: Record<string, string[]>) => (user: string, scope: string
   Object.hasOwn(table, user) && table[user]!.includes(scope);
 
 /** `overrides` lets a test break one hook. */
-export const createDemoServer = (overrides: Partial<ReferenceServerOptions> = {}) =>
-  createReferenceServer({
+export const createDemoServer = (overrides: Partial<ReferenceServerOptions> = {}) => {
+  const options: ReferenceServerOptions = {
     authenticate: (req) => req.headers.get("authorization")?.replace(/^Bearer /, "") || null,
     canRead: allows(READS),
     canWrite: allows(WRITES),
@@ -95,4 +95,15 @@ export const createDemoServer = (overrides: Partial<ReferenceServerOptions> = {}
     windows: { note: { open: (_user, row) => row.data.done !== true } },
     commands: notesCommands,
     ...overrides,
+  };
+  const server = createReferenceServer({
+    ...options,
+    commands: {
+      ...options.commands,
+      // Stands in for the host's tombstone retention job, run now (conformance: tombstone horizon).
+      // shortcut: reads `server` after it is assigned and prunes outside the command's rollback; test seam only, a real host schedules the prune as a job.
+      "notes.prune_tombstones": (tx) => server.pruneTombstones(tx.scope),
+    },
   });
+  return server;
+};
