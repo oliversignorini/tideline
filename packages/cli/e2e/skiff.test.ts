@@ -5,7 +5,17 @@
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { fixtures, postgresUrl, run, tarballs, template, tideline, tree } from "./scratch.ts";
+import {
+  fixtures,
+  guideInstall,
+  postgresUrl,
+  published,
+  run,
+  tarballs,
+  template,
+  tideline,
+  tree,
+} from "./scratch.ts";
 
 const source = await template("skiff", [postgresUrl]);
 const skip = "skip" in source && source.skip;
@@ -36,31 +46,8 @@ describe.skipIf(Boolean(skip))("tideline init on skiff", { timeout: 15 * 60_000 
   });
 
   it("syncs the notes once the hooks are filled", () => {
-    // The packages it prints to install, from this checkout (they aren't published yet).
-    const packs = tarballs([
-      "packages/protocol",
-      "packages/client",
-      "packages/react",
-      "adapters/drizzle",
-    ]);
-    const manifest = JSON.parse(readFileSync(join(app, "package.json"), "utf8"));
-    // The tarballs depend on each other by version: point those at the tarballs too.
-    manifest.pnpm = {
-      ...manifest.pnpm,
-      overrides: Object.fromEntries(Object.entries(packs).map(([n, p]) => [n, `file:${p}`])),
-    };
-    writeFileSync(join(app, "package.json"), JSON.stringify(manifest, null, 2));
-    // pnpm 10 and later read these settings from pnpm-workspace.yaml (skiff has none); JSON is YAML.
-    // Skiff pins pnpm 9, which refuses a workspace file without `packages`, hence `.` and `-w`.
-    writeFileSync(
-      join(app, "pnpm-workspace.yaml"),
-      JSON.stringify({ packages: ["."], ...manifest.pnpm }, null, 2),
-    );
-    // No build scripts: pnpm 11 and later refuse the unapproved ones (esbuild's, which it doesn't need).
-    run(
-      `pnpm add -w --ignore-scripts ${["@tideline/drizzle", "@tideline/client", "@tideline/react"].map((n) => `"${n}@file:${packs[n]}"`).join(" ")}`,
-      app,
-    );
+    if (published) for (const cmd of guideInstall("skiff", published)) run(cmd, app);
+    else installFromCheckout(app);
 
     copyFileSync(join(fixtures("skiff"), "server.ts"), join(app, "lib/tideline/server.ts"));
     // The browser half's example kind and command, swapped for skiff's notes (its next step 3).
@@ -93,3 +80,31 @@ describe.skipIf(Boolean(skip))("tideline init on skiff", { timeout: 15 * 60_000 
     expect(db).toMatch(/Tests\s+3 passed/);
   });
 });
+
+/** The packages init prints to install, packed from this checkout. */
+function installFromCheckout(app: string) {
+  const packs = tarballs([
+    "packages/protocol",
+    "packages/client",
+    "packages/react",
+    "adapters/drizzle",
+  ]);
+  const manifest = JSON.parse(readFileSync(join(app, "package.json"), "utf8"));
+  // The tarballs depend on each other by version: point those at the tarballs too.
+  manifest.pnpm = {
+    ...manifest.pnpm,
+    overrides: Object.fromEntries(Object.entries(packs).map(([n, p]) => [n, `file:${p}`])),
+  };
+  writeFileSync(join(app, "package.json"), JSON.stringify(manifest, null, 2));
+  // pnpm 10 and later read these settings from pnpm-workspace.yaml (skiff has none); JSON is YAML.
+  // Skiff pins pnpm 9, which refuses a workspace file without `packages`, hence `.` and `-w`.
+  writeFileSync(
+    join(app, "pnpm-workspace.yaml"),
+    JSON.stringify({ packages: ["."], ...manifest.pnpm }, null, 2),
+  );
+  // No build scripts: pnpm 11 and later refuse the unapproved ones (esbuild's, which it doesn't need).
+  run(
+    `pnpm add -w --ignore-scripts ${["@tideline/drizzle", "@tideline/client", "@tideline/react"].map((n) => `"${n}@file:${packs[n]}"`).join(" ")}`,
+    app,
+  );
+}
