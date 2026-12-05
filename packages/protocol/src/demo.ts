@@ -101,6 +101,7 @@ export const createDemoServer = (overrides: Partial<ReferenceServerOptions> = {}
     commands: {
       ...options.commands,
       // Stands in for the host's tombstone retention job, run now (conformance: tombstone horizon).
+      // shortcut: reads `server` after it is assigned and prunes outside the command's rollback; test seam only, a real host schedules the prune as a job.
       "notes.prune_tombstones": (tx) => server.pruneTombstones(tx.scope),
     },
   });

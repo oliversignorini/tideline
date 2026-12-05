@@ -455,9 +455,10 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
     }
     for (const [k, row] of writes) {
       // A row deleted in the same transaction that created it never existed.
-      if (!row.data && !s.rows.get(k)?.data) continue;
+      const dead = !s.rows.get(k)?.data;
+      if (!row.data && dead) continue;
       s.rows.set(k, row);
-      log(s, row);
+      log(s, row, undefined, dead);
     }
     logVisibility(s, revealed);
     return { id: c.id, status: "accepted", seq: s.seq, ...(result && { result }) };
@@ -465,11 +466,12 @@ export function createReferenceServer(options: ReferenceServerOptions): Referenc
 
   /**
    * Logs a change at the next seq in place of the row's last entry (D24), so the log holds each
-   * row once; a visibility entry replaces only the same row's for the same user.
+   * row once; a visibility entry replaces only the same row's for the same user. `fresh`: the
+   * row is new (or re-created after a delete), so no client could hold it before this seq.
    */
-  function log(s: ScopeSnapshot, row: StoredRow, forUser?: string) {
+  function log(s: ScopeSnapshot, row: StoredRow, forUser?: string, fresh = false) {
     const ofRow = (e: LogEntry) => e.kind === row.kind && e.id === row.id;
-    const prior = s.log.find(ofRow);
+    const prior = fresh ? undefined : s.log.find(ofRow);
     const born = prior?.born ?? s.seq + 1;
     const prevBorn = prior?.prevBorn;
     const last = s.log.findIndex((e) => ofRow(e) && e.for === forUser);
