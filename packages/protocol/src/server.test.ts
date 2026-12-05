@@ -912,6 +912,39 @@ describe("compaction", () => {
     expect(await catchUp(0)).toEqual(notes);
   });
 
+  it("leaves the log alone when a prune finds nothing, so a client from before an earlier one still gets nothing again", async () => {
+    const notes = [await create("a", "n0"), await create("a", "n1"), await create("a", "doomed")];
+    await push("ann", "a", [cmd("notes.delete", { id: notes[2] })]); // seq 4
+    server.pruneTombstones("a");
+    const seq = server.snapshot("a").seq;
+    server.pruneTombstones("a");
+    expect(server.snapshot("a").seq).toBe(seq);
+    expect(await pull("ann", { scope: "a", since: 4, epoch: "e1" })).toMatchObject({
+      reset: false,
+      rows: [],
+    });
+  });
+
+  it("names a row hidden after a prune only to a cursor that held it", async () => {
+    const first = await create("b", "first");
+    const second = await create("b", "second");
+    const doomed = await create("b", "doomed");
+    await push("ann", "b", [cmd("notes.delete", { id: doomed })]); // seq 4
+    server.pruneTombstones("b");
+    // A bootstrap after the prune, one page in: it holds `first`, not `second`.
+    const page = await pull("cat", { scope: "b", limit: 1 });
+    expect(ids(page.rows)).toEqual([first]);
+    await push("ann", "b", [cmd("notes.hide_from", { id: second, user: "cat" })]);
+    expect(await pull("cat", { scope: "b", since: page.seq, epoch: "e1" })).toMatchObject({
+      rows: [],
+      deleted: [],
+    });
+    // A client from before the prune held it, so it gets the tombstone.
+    expect(ids((await pull("cat", { scope: "b", since: 4, epoch: "e1" })).deleted)).toEqual([
+      second,
+    ]);
+  });
+
   it("answers the scope's seq once nothing is left past since, though the last entry was pruned", async () => {
     const id = await create("a");
     const [receipt] = await push("ann", "a", [cmd("notes.delete", { id })]);
