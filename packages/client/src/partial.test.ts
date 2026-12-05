@@ -40,13 +40,18 @@ const twoKinds = () =>
     },
   });
 
-/** Pushes straight to the server as ann: another client's write. */
-async function elsewhere(server: Server, name: string, args: Record<string, unknown>) {
+/** Pushes straight to the server as ann (or `user`, in `scope`): another client's write. */
+async function elsewhere(
+  server: Server,
+  name: string,
+  args: Record<string, unknown>,
+  { scope = "a", user = "ann" } = {},
+) {
   const res = await server.handle(
     new Request(`${URL_BASE}/push`, {
       method: "POST",
-      headers: { authorization: "Bearer ann", "content-type": "application/json" },
-      body: JSON.stringify({ scope: "a", commands: [{ id: crypto.randomUUID(), name, args }] }),
+      headers: { authorization: `Bearer ${user}`, "content-type": "application/json" },
+      body: JSON.stringify({ scope, commands: [{ id: crypto.randomUUID(), name, args }] }),
     }),
   );
   const { results } = (await res.json()) as { results: { status: string }[] };
@@ -77,11 +82,15 @@ async function open({
   collections,
   hold,
   schemaHash = "h1",
+  scopes = ["a"],
+  user = "ann",
 }: {
   server?: Server;
   name?: string;
   collections: Collections;
   schemaHash?: string | Record<string, string>;
+  scopes?: string[];
+  user?: string;
   /** Holds back pulls whose query matches, until the promise settles. */
   hold?: { match: RegExp; until: Promise<void> };
 }) {
@@ -99,9 +108,9 @@ async function open({
   };
   const sync = await openSync({
     url: URL_BASE,
-    scopes: ["a"],
+    scopes,
     live: false,
-    headers: { authorization: "Bearer ann" },
+    headers: { authorization: `Bearer ${user}` },
     storage: disk.storage,
     store,
     outbox,
@@ -751,5 +760,73 @@ describe("a schema hash per kind", () => {
     ]);
     await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
     expect(titles(notes.read().rows)).toEqual(["note"]);
+  });
+
+  it("pulls again a kind the store cleared though the cursor's hashes still match", async () => {
+    const server = twoKinds();
+    await elsewhere(server, "notes.create", { id: N1, title: "note" });
+    await elsewhere(server, "tasks.create", { id: T1, title: "task" });
+    const collections = { note: collection(), task: collection() };
+    const first = await open({ server, collections, schemaHash: { note: "1", task: "1" } });
+    await first.sync.sync();
+    first.sync.close();
+    // A newer app version opens the store alone (no sync, so no cursor under its hashes)...
+    const newer = await openIndexedDbStorage(first.name);
+    await openLocalStore({ storage: newer, schemaHash: { note: "2", task: "1" }, collections });
+    newer.close();
+
+    // ...then the older one reopens: its store clears note again, its cursor still matches.
+    const older = await open({
+      server,
+      name: first.name,
+      collections,
+      schemaHash: { note: "1", task: "1" },
+    });
+    const notes = older.store.collection("note");
+    expect(notes.read().loaded).toBe(false);
+    await older.sync.sync();
+    expect(pulls(older.requests).filter((r) => !r.includes("since="))).toEqual([
+      "GET /pull?scope=a&kinds=note",
+    ]);
+    await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
+    expect(titles(notes.read().rows)).toEqual(["note"]);
+  });
+
+  it("holds a reloading kind as not loaded until every scope has pulled it again", async () => {
+    const server = twoKinds();
+    await elsewhere(server, "notes.create", { id: N1, title: "in a" });
+    await elsewhere(server, "notes.create", { id: N2, title: "in b" }, { scope: "b", user: "bob" });
+    await elsewhere(server, "tasks.create", { id: T1, title: "task" });
+    const collections = { note: collection(), task: collection() };
+    const both = { scopes: ["a", "b"], user: "cat", collections };
+    const first = await open({ server, ...both, schemaHash: { note: "1", task: "1" } });
+    await first.sync.sync();
+    first.sync.close();
+
+    let release!: () => void;
+    const until = new Promise<void>((r) => (release = r));
+    const again = await open({
+      server,
+      name: first.name,
+      ...both,
+      schemaHash: { note: "2", task: "1" },
+      hold: { match: /scope=b&kinds=note/, until },
+    });
+    const notes = again.store.collection("note");
+    const syncing = again.sync.sync();
+    await vi.waitFor(() => expect(again.requests).toContain("GET /pull?scope=b&kinds=note"));
+    await vi.waitFor(() => expect(again.requests).toContain("GET /pull?scope=a&kinds=note"));
+    // Scope a is back, b is not: the kind still reads not loaded.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notes.read().loaded).toBe(false);
+    release();
+    await syncing;
+    await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
+    expect(titles(notes.read().rows)).toEqual(["in a", "in b"]);
+    expect(
+      pulls(again.requests)
+        .filter((r) => !r.includes("since="))
+        .sort(),
+    ).toEqual(["GET /pull?scope=a&kinds=note", "GET /pull?scope=b&kinds=note"]);
   });
 });
