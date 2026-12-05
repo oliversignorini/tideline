@@ -21,8 +21,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { Suspense, type ReactNode } from "react";
-import { afterEach, expect, expectTypeOf, it } from "vitest";
+import { Component, Suspense, type ReactNode } from "react";
+import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 
 import { createTideline } from "./index";
 
@@ -64,6 +64,7 @@ const setOnline = (value: boolean) => {
 const opened: { close(): void }[] = [];
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   for (const o of opened.splice(0)) o.close();
   online = true;
 });
@@ -250,6 +251,40 @@ it("suspends while an on-demand set is not loaded: the fallback, never the empty
   expect((await screen.findByRole("listitem")).textContent).toBe("rope");
   observer.disconnect();
   expect(empty).toEqual([]);
+});
+
+class Boundary extends Component<{ children: ReactNode }, { error?: Error }> {
+  state: { error?: Error } = {};
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    return this.state.error ? <p>{`failed: ${this.state.error.message}`}</p> : this.props.children;
+  }
+}
+
+it("hands a key the server refuses to the error boundary, never suspending for good", async () => {
+  const client = await open({ defined: onDemand });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let renders = 0;
+  function ById() {
+    renders++;
+    lazy.useCollection("note", { id: "not-a-uuid" }, { suspend: true });
+    return <p>loaded</p>;
+  }
+  render(
+    <lazy.Provider client={client}>
+      <Boundary>
+        <Suspense fallback={<p>loading</p>}>
+          <ById />
+        </Suspense>
+      </Boundary>
+    </lazy.Provider>,
+  );
+  await screen.findByText(/^failed: /);
+  const settled = renders;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(renders).toBe(settled);
 });
 
 it("refuses a hook outside the Provider", () => {
