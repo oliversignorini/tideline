@@ -81,6 +81,13 @@ export interface LocalStore {
   reloading(): string[];
   /** Records that `kind` has been pulled again: it can be complete. */
   reloaded(kind: string): Promise<void>;
+  /** Marks kinds reloading again: sync is pulling them from 0 in a scope that missed the
+   * reload (D24). */
+  markReloading(kinds: string[]): Promise<void>;
+  /** Whether the app still defines `kind` (its hashes or `collections` name it), so a kind
+   * cleared for a new hash is pulled again rather than dropped (D24). The only copy of that
+   * rule: sync asks here. */
+  defines(kind: string): boolean;
 }
 
 const rowKey = (kind: string, id: string) => `${kind}/${id}`;
@@ -125,6 +132,8 @@ export async function openLocalStore({
       .sort(),
   );
   const perKind = typeof schemaHash === "string" ? undefined : { ...schemaHash };
+  const defines = (kind: string) =>
+    Object.hasOwn(perKind ?? {}, kind) || Object.hasOwn(collections, kind);
   const stored = await storage.get<string | Record<string, string>>("meta", "schema_hash");
   // A per-kind store keeps its hashes as an object; a v1 store's string clears once.
   const sameKinds = perKind !== undefined && stored !== null && typeof stored === "object";
@@ -154,9 +163,7 @@ export async function openLocalStore({
       const was = (await storage.get<string[]>("meta", RELOADING)) ?? [];
       // A removed kind is only dropped, unless the app still defines it; a changed or new one
       // is pulled again.
-      const next = [...new Set([...was, ...stale])].filter(
-        (k) => Object.hasOwn(perKind, k) || Object.hasOwn(collections, k),
-      );
+      const next = [...new Set([...was, ...stale])].filter(defines);
       await storage.write([
         // A driver that ignores the prefix returns other kinds too: keep them.
         ...rows
@@ -467,6 +474,16 @@ export async function openLocalStore({
       await storage.write([{ type: "put", store: "meta", key: RELOADING, value: [...reloading] }]);
       changed([kind]);
     },
+
+    async markReloading(more) {
+      const added = more.filter((k) => !reloading.has(k));
+      if (!added.length) return;
+      for (const k of added) reloading.add(k);
+      await storage.write([{ type: "put", store: "meta", key: RELOADING, value: [...reloading] }]);
+      changed(added);
+    },
+
+    defines,
   };
   return store;
 }
