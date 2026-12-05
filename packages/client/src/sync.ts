@@ -290,7 +290,15 @@ export async function openSync({
       streams = streams.map((s) =>
         s.tokens ? { ...s, tokens: s.tokens.filter((t) => !stale.has(kindOfToken(t))) } : s,
       );
-      if (whole && again.length) streams.push({ tokens: [...again], seq: 0, done: false });
+      // A kind stale only in this cursor (its scope was shut during the reload) and still
+      // defined is pulled again too.
+      const pull = [...stale].filter(
+        (k) =>
+          again.includes(k) ||
+          Object.hasOwn(hashes ?? {}, k) ||
+          Object.hasOwn(collections ?? {}, k),
+      );
+      if (whole && pull.length) streams.push({ tokens: pull, seq: 0, done: false });
       rows = rows.filter((r) => !stale.has(r.kind));
     }
     const cursor: Cursor = { epoch: stored?.epoch, rows, streams: plan(streams), hashes };
