@@ -277,21 +277,20 @@ export async function openSync({
     let streams =
       stored?.streams ?? (stored ? [{ tokens: null, seq: stored.seq ?? 0, done: true }] : []);
     let rows = stored?.rows ?? [];
-    // A kind whose schema hash changed since this cursor was planned starts again from 0 in a
-    // stream of its own; the other kinds keep their place (D24).
+    // A kind the store is reloading starts again from 0 in a stream of its own; a kind whose
+    // hash changed since this cursor was planned loses its place; the other kinds keep theirs
+    // (D24). shortcut: a reload cut short restarts from 0, not from where it stopped.
+    const again = store.reloading();
     const was = stored?.hashes ?? hashes ?? {};
-    const stale = new Set(
-      [...Object.keys(was), ...Object.keys(hashes ?? {})].filter((k) => was[k] !== hashes?.[k]),
-    );
+    const stale = new Set([
+      ...again,
+      ...[...Object.keys(was), ...Object.keys(hashes ?? {})].filter((k) => was[k] !== hashes?.[k]),
+    ]);
     if (stored && stale.size) {
       streams = streams.map((s) =>
         s.tokens ? { ...s, tokens: s.tokens.filter((t) => !stale.has(kindOfToken(t))) } : s,
       );
-      // As in the store: a kind still defined is pulled again even if its hash is gone.
-      const again = [...stale].filter(
-        (k) => Object.hasOwn(hashes ?? {}, k) || Object.hasOwn(collections ?? {}, k),
-      );
-      if (whole && again.length) streams.push({ tokens: again, seq: 0, done: false });
+      if (whole && again.length) streams.push({ tokens: [...again], seq: 0, done: false });
       rows = rows.filter((r) => !stale.has(r.kind));
     }
     const cursor: Cursor = { epoch: stored?.epoch, rows, streams: plan(streams), hashes };
@@ -306,6 +305,7 @@ export async function openSync({
     for (const kind of store.reloading()) {
       const back = [...scopes].every((scope) => {
         const { streams } = cursors.get(scope)!;
+        // Only a token stream blocks: the whole stream behind it may still be catching up.
         return (
           !streams.some((s) => !s.done && s.tokens?.some((t) => kindOfToken(t) === kind)) &&
           (streams.some((s) => s.done && covers(s, kind)) || !streams.some((s) => covers(s, kind)))

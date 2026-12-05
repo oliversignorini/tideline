@@ -24,7 +24,7 @@ const appliers = {
 
 const client = await openClient({
   name: `tideline-${userId}`, // one local database per user
-  schemaHash: { note: "1" }, // bump a kind's hash when its shape changes: only that kind reloads
+  schemaHash: { note: "1" }, // one entry per synced kind; bump one when its shape changes: only it reloads
   url: "/api/tideline", // where your server adapter is mounted
   scopes: [orgId],
   collections,

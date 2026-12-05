@@ -129,7 +129,7 @@ export async function openLocalStore({
   // A per-kind store keeps its hashes as an object; a v1 store's string clears once.
   const sameKinds = perKind !== undefined && stored !== null && typeof stored === "object";
   if (
-    (sameKinds ? false : JSON.stringify(stored) !== JSON.stringify(schemaHash)) ||
+    (!sameKinds && JSON.stringify(stored) !== JSON.stringify(schemaHash)) ||
     ((await storage.get<string>("meta", "load_modes")) ?? "[]") !== modes
   ) {
     await storage.write([
