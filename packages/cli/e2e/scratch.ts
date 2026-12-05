@@ -27,8 +27,15 @@ export function run(cmd: string, cwd: string, env: Record<string, string> = {}):
   return out;
 }
 
+/** `v` when it is a release version (it goes into shell commands), undefined when unset. */
+export function version(v: string | undefined): string | undefined {
+  if (v && !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(v))
+    throw new Error(`TIDELINE_PUBLISHED: not a version: ${v}`);
+  return v || undefined;
+}
+
 /** The released version to run the guides against, or undefined for this checkout. */
-export const published = process.env.TIDELINE_PUBLISHED;
+export const published = version(process.env.TIDELINE_PUBLISHED);
 
 export const tideline = (args: string, cwd: string) =>
   run(published ? `pnpm dlx @tideline/cli@${published} ${args}` : `node "${bin}" ${args}`, cwd);
