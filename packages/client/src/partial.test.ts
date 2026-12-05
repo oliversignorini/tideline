@@ -895,10 +895,12 @@ describe("a schema hash per kind", () => {
 
     let release!: () => void;
     const until = new Promise<void>((r) => (release = r));
+    // b first: marking note again for b must not restart it in a, which has it.
     const both = await open({
       server,
       name: first.name,
       ...user,
+      scopes: ["b", "a"],
       schemaHash: { note: "2", task: "1" },
       hold: { match: /scope=b&kinds=note/, until },
     });
@@ -914,5 +916,8 @@ describe("a schema hash per kind", () => {
     await syncing;
     await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
     expect(titles(notes.read().rows)).toEqual(["in a", "in b"]);
+    expect(pulls(both.requests).filter((r) => !r.includes("since="))).toEqual([
+      "GET /pull?scope=b&kinds=note",
+    ]);
   });
 });

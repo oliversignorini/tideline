@@ -271,6 +271,8 @@ export async function openSync({
     return storage.write([{ type: "put", store: "meta", key: cursorKey(scope), value: cursor }]);
   };
   const hashes = store.schemaHashes();
+  // Read once: a kind marked again below for one scope must not restart in the others.
+  const again = store.reloading();
   for (const scope of scopes) {
     const stored = await storage.get<Cursor & { seq?: number }>("meta", cursorKey(scope));
     // A cursor from before partial sync: one whole stream.
@@ -280,7 +282,6 @@ export async function openSync({
     // A kind the store is reloading starts again from 0 in a stream of its own; a kind whose
     // hash changed since this cursor was planned loses its place; the other kinds keep theirs
     // (D24). shortcut: a reload cut short restarts from 0, not from where it stopped.
-    const again = store.reloading();
     const was = stored?.hashes ?? hashes ?? {};
     const stale = new Set([
       ...again,
@@ -291,14 +292,12 @@ export async function openSync({
         s.tokens ? { ...s, tokens: s.tokens.filter((t) => !stale.has(kindOfToken(t))) } : s,
       );
       // A kind stale only in this cursor (its scope was shut during the reload) and still
-      // defined is pulled again too.
-      const pull = [...stale].filter(
-        (k) =>
-          again.includes(k) ||
-          Object.hasOwn(hashes ?? {}, k) ||
-          Object.hasOwn(collections ?? {}, k),
-      );
-      if (whole && pull.length) streams.push({ tokens: pull, seq: 0, done: false });
+      // defined is pulled again too, and reads reloading until every scope has it again.
+      const pull = [...stale].filter((k) => again.includes(k) || store.defines(k));
+      if (whole && pull.length) {
+        streams.push({ tokens: pull, seq: 0, done: false });
+        await store.markReloading(pull);
+      }
       rows = rows.filter((r) => !stale.has(r.kind));
     }
     const cursor: Cursor = { epoch: stored?.epoch, rows, streams: plan(streams), hashes };
