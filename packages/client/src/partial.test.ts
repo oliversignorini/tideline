@@ -829,4 +829,46 @@ describe("a schema hash per kind", () => {
         .sort(),
     ).toEqual(["GET /pull?scope=a&kinds=note", "GET /pull?scope=b&kinds=note"]);
   });
+
+  it("pulls a reloaded kind again in a scope that was not open during the reload", async () => {
+    const server = twoKinds();
+    await elsewhere(server, "notes.create", { id: N1, title: "in a" });
+    await elsewhere(server, "notes.create", { id: N2, title: "in b" }, { scope: "b", user: "bob" });
+    const collections = { note: collection(), task: collection() };
+    const user = { user: "cat", collections };
+    const first = await open({
+      server,
+      ...user,
+      scopes: ["a", "b"],
+      schemaHash: { note: "1", task: "1" },
+    });
+    await first.sync.sync();
+    first.sync.close();
+
+    // The reload runs with only scope a open; it clears note in b too.
+    const onlyA = await open({
+      server,
+      name: first.name,
+      ...user,
+      scopes: ["a"],
+      schemaHash: { note: "2", task: "1" },
+    });
+    await onlyA.sync.sync();
+    onlyA.sync.close();
+
+    const onlyB = await open({
+      server,
+      name: first.name,
+      ...user,
+      scopes: ["b"],
+      schemaHash: { note: "2", task: "1" },
+    });
+    await onlyB.sync.sync();
+    expect(pulls(onlyB.requests).filter((r) => !r.includes("since="))).toEqual([
+      "GET /pull?scope=b&kinds=note",
+    ]);
+    const notes = onlyB.store.collection("note");
+    await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
+    expect(titles(notes.read().rows)).toEqual(["in a", "in b"]);
+  });
 });
