@@ -204,6 +204,10 @@ export async function openClient({
       await base.reloaded(kind);
       if (leading) post({ type: "records" });
     },
+    async markReloading(kinds) {
+      await base.markReloading(kinds);
+      if (leading) post({ type: "records" });
+    },
   };
   const unsubscribeMissing = base.onMissing((kind, key) => {
     if (!leading) post({ type: "want", kind, key });

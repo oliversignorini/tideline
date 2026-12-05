@@ -871,4 +871,53 @@ describe("a schema hash per kind", () => {
     await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
     expect(titles(notes.read().rows)).toEqual(["in a", "in b"]);
   });
+
+  it("reads a kind not loaded while a scope shut during its reload pulls it again", async () => {
+    const server = twoKinds();
+    await elsewhere(server, "notes.create", { id: N1, title: "in a" });
+    await elsewhere(server, "notes.create", { id: N2, title: "in b" }, { scope: "b", user: "bob" });
+    const collections = { note: collection(), task: collection() };
+    const user = { user: "cat", collections, scopes: ["a", "b"] };
+    const first = await open({ server, ...user, schemaHash: { note: "1", task: "1" } });
+    await first.sync.sync();
+    first.sync.close();
+
+    // The reload runs with only scope a open; it clears note in b too.
+    const onlyA = await open({
+      server,
+      name: first.name,
+      ...user,
+      scopes: ["a"],
+      schemaHash: { note: "2", task: "1" },
+    });
+    await onlyA.sync.sync();
+    onlyA.sync.close();
+
+    let release!: () => void;
+    const until = new Promise<void>((r) => (release = r));
+    // b first: marking note again for b must not restart it in a, which has it.
+    const both = await open({
+      server,
+      name: first.name,
+      ...user,
+      scopes: ["b", "a"],
+      schemaHash: { note: "2", task: "1" },
+      hold: { match: /scope=b&kinds=note/, until },
+    });
+    const notes = both.store.collection("note");
+    await both.store.load("note");
+    // Scope a's rows are on disk, b's are not: not loaded, never loaded with b's rows missing.
+    expect(notes.read().loaded).toBe(false);
+    const syncing = both.sync.sync();
+    await vi.waitFor(() => expect(both.requests).toContain("GET /pull?scope=b&kinds=note"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notes.read().loaded).toBe(false);
+    release();
+    await syncing;
+    await vi.waitFor(() => expect(notes.read().loaded).toBe(true));
+    expect(titles(notes.read().rows)).toEqual(["in a", "in b"]);
+    expect(pulls(both.requests).filter((r) => !r.includes("since="))).toEqual([
+      "GET /pull?scope=b&kinds=note",
+    ]);
+  });
 });
