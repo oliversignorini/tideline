@@ -24,7 +24,9 @@ afterAll(() => {
 
 async function serve() {
   docker("build", "-q", "-t", image, context);
-  container = docker("run", "-d", "-p", "127.0.0.1::8000", image);
+  // --rm: a run killed before afterAll (a timeout, a restart) must not leave a dead container behind.
+  // shortcut: an orphan still runs until Docker stops it; give it a lifetime if they pile up running.
+  container = docker("run", "-d", "--rm", "-p", "127.0.0.1::8000", image);
   // "127.0.0.1:49153"
   const url = `http://${docker("port", container, "8000").split("\n")[0]}/api/tideline`;
   for (const deadline = Date.now() + 30_000; ;) {
