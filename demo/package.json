@@ -14,14 +14,14 @@
     "@tideline/vue": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "vue": "^3.5.0"
+    "vue": "^3.5.47"
   },
   "devDependencies": {
     "@tideline/drizzle-demo": "workspace:*",
     "@tideline/protocol": "workspace:*",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "playwright-core": "^1.65.1",
-    "vite": "^8.4.0"
+    "playwright-core": "^1.65.2",
+    "vite": "^8.4.1"
   }
 }
