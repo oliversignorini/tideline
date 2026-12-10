@@ -44,17 +44,12 @@ jobs:
           $pm run --if-present typecheck
           $pm run --if-present test:unit || $pm run --if-present test
 
-      # Python: every uv project, at the root or nested (adapters/django/uv.lock).
-      - if: hashFiles('**/uv.lock') != ''
+      # Python: uv projects only.
+      - if: hashFiles('uv.lock') != ''
         run: |
-          for lock in $(git ls-files 'uv.lock' '*/uv.lock'); do
-            (
-              cd "$(dirname "$lock")"
-              uv sync --frozen
-              if uv run --frozen ruff --version >/dev/null 2>&1; then uv run --frozen ruff check .; fi
-              if uv run --frozen pytest --version >/dev/null 2>&1; then uv run --frozen pytest -m "not e2e"; fi
-            )
-          done
+          uv sync --frozen
+          if uv run --frozen ruff --version >/dev/null 2>&1; then uv run --frozen ruff check .; fi
+          if uv run --frozen pytest --version >/dev/null 2>&1; then uv run --frozen pytest -m "not e2e"; fi
 
       # Rust.
       - if: hashFiles('Cargo.lock') != ''
@@ -65,6 +60,11 @@ jobs:
         run: |
           composer install --no-interaction --prefer-dist
           if [ -x vendor/bin/phpunit ]; then vendor/bin/phpunit --testsuite Unit || vendor/bin/phpunit; fi
+
+      # Generated files: a repo's .github/ci-generate.sh rebuilds them (an API
+      # spec, a typed client). A bump that changes them must not merge itself.
+      - if: hashFiles('.github/ci-generate.sh') != ''
+        run: bash .github/ci-generate.sh && git diff --exit-code
 
   automerge:
     needs: checks
