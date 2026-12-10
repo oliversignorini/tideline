@@ -34,7 +34,7 @@ jobs:
     runs-on: [self-hosted, ollie-vps]
     timeout-minutes: 90
     env:
-      CI: "true"
+      CI: true # unquoted: survives any Prettier quote style in the target repo
     steps:
       - uses: actions/checkout@v7
         with:

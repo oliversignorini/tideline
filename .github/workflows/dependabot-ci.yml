@@ -1,6 +1,8 @@
 # Dependabot PRs only: install, lint, typecheck, unit tests (no e2e), then
-# auto-merge minor/patch. Real CI runs locally; this stays well inside the
-# 2,000 free Actions minutes a month. Steps skip stacks the repo doesn't have.
+# auto-merge minor/patch. Steps skip stacks the repo doesn't have. Runs on the
+# VPS's throwaway pool (label ollie-vps-ephemeral, dotfiles vps/ci-ephemeral):
+# a fresh container per job with no secrets, mounts or Docker socket, since a
+# bumped package's install scripts are untrusted code.
 name: dependabot-ci
 on: pull_request
 
@@ -15,10 +17,14 @@ concurrency:
 jobs:
   checks:
     if: github.actor == 'dependabot[bot]'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ollie-vps-ephemeral]
     timeout-minutes: 15
+    permissions:
+      contents: read # untrusted code runs here: no write token
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # uv first: a Node bootstrap may sync a nested Python app (apps/api/uv.lock).
       - if: hashFiles('**/uv.lock') != ''
@@ -69,7 +75,7 @@ jobs:
   automerge:
     needs: checks
     if: github.actor == 'dependabot[bot]'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ollie-vps-ephemeral]
     timeout-minutes: 5
     steps:
       - id: meta
