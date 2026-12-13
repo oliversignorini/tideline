@@ -1,14 +1,18 @@
-# Dependabot PRs only: install, lint, typecheck, unit tests (no e2e), then
-# auto-merge minor/patch. Steps skip stacks the repo doesn't have. Runs on the
-# VPS's throwaway pool (label ollie-vps-ephemeral, dotfiles vps/ci-ephemeral):
-# a fresh container per job with no secrets, mounts or Docker socket, since a
-# bumped package's install scripts are untrusted code.
+# Dependabot PRs only: install, lint, typecheck, unit tests (no e2e). Steps skip
+# stacks the repo doesn't have. Runs on the VPS's throwaway pool (label
+# ollie-vps-ephemeral, dotfiles vps/ci-ephemeral): a fresh container per job
+# with no secrets, mounts or Docker socket, since a bumped package's install
+# scripts are untrusted code.
+#
+# Never merges: these are light checks, and this file cannot see whether the
+# repo's full ones passed. A repo whose full CI runs on Dependabot PRs may merge
+# minor/patch from that workflow, in a job that `needs` every other job and pins
+# the head commit (example: `automerge` in oliversignorini/ballast ci.yml).
 name: dependabot-ci
 on: pull_request
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read # untrusted code runs here: no write token
 
 concurrency:
   group: dependabot-ci-${{ github.event.pull_request.number }}
@@ -19,8 +23,6 @@ jobs:
     if: github.actor == 'dependabot[bot]'
     runs-on: [self-hosted, ollie-vps-ephemeral]
     timeout-minutes: 15
-    permissions:
-      contents: read # untrusted code runs here: no write token
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,20 +70,6 @@ jobs:
           if [ -x vendor/bin/phpunit ]; then vendor/bin/phpunit --testsuite Unit || vendor/bin/phpunit; fi
 
       # Generated files: a repo's .github/ci-generate.sh rebuilds them (an API
-      # spec, a typed client). A bump that changes them must not merge itself.
+      # spec, a typed client). A bump that changes them must fail here.
       - if: hashFiles('.github/ci-generate.sh') != ''
         run: bash .github/ci-generate.sh && git diff --exit-code
-
-  automerge:
-    needs: checks
-    if: github.actor == 'dependabot[bot]'
-    runs-on: [self-hosted, ollie-vps-ephemeral]
-    timeout-minutes: 5
-    steps:
-      - id: meta
-        uses: dependabot/fetch-metadata@v3
-      - if: steps.meta.outputs.update-type != 'version-update:semver-major'
-        run: gh pr merge --squash "$PR_URL"
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

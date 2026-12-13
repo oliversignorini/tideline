@@ -4,7 +4,14 @@
 # (edits scripted through the shell, a hook that did not run). Needs Node and
 # an installed ESLint; without them it says lint was not run and lets the push
 # through. Deployed by chezmoi to ~/.config/git/hooks (global core.hooksPath).
+# A repo's own gate goes in .githooks/pre-push.local: it runs after the lint,
+# with the same arguments and stdin, and the standards sync never touches it.
 top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+refs=$(mktemp) || exit 1
+trap 'rm -f "$refs"' EXIT
+cat >"$refs" # stdin is read once; the lint and the local gate both get it
+
+(
 command -v node >/dev/null 2>&1 || { echo "pre-push: lint not run (no node)" >&2; exit 0; }
 cd "$top" || exit 0
 
@@ -71,3 +78,10 @@ if (failed) {
 }
 if (linted) console.error("pre-push: eslint ok on " + linted + " changed file(s)");
 '
+) <"$refs" || exit 1
+
+gate="$top/.githooks/pre-push.local"
+[ -f "$gate" ] || exit 0
+cd "$top" || exit 1
+if [ -x "$gate" ]; then "$gate" "$@" <"$refs"; else sh "$gate" "$@" <"$refs"; fi ||
+  { echo "pre-push: .githooks/pre-push.local failed; push refused" >&2; exit 1; }
