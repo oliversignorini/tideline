@@ -42,8 +42,8 @@
     "@testing-library/react": "^16.3.3",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "fake-indexeddb": "^6.2.8",
-    "jsdom": "^31.0.1",
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^31.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   }
