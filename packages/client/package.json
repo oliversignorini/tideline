@@ -35,8 +35,8 @@
     "@tideline/protocol": "workspace:*"
   },
   "devDependencies": {
-    "fake-indexeddb": "^6.2.8",
+    "fake-indexeddb": "^6.2.9",
     "playwright-core": "^1.65.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.2"
   }
 }
