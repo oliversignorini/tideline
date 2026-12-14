@@ -8,7 +8,9 @@
 # per check, and the run summary has the table with timings.
 #
 # The box takes one job at a time across every repo, so a run can sit in
-# "Set up runner" while another repo's job finishes. It keeps state between
+# "Set up runner" while another repo's job finishes. GitHub counts that wait
+# towards the job's timeout, so the job's is long and each step has its own: a
+# hung step still ends on time and frees the box. It keeps state between
 # runs (package caches, Docker images) and its user has no sudo: a check that
 # needs a system package needs it installed on the box first.
 #
@@ -32,15 +34,17 @@ jobs:
   checks:
     if: github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, ollie-vps]
-    timeout-minutes: 90
+    timeout-minutes: 1440 # mostly queueing; GITHUB_TOKEN expires after 24 h anyway
     env:
       CI: true # unquoted: survives any Prettier quote style in the target repo
     steps:
       - uses: actions/checkout@v7
+        timeout-minutes: 10
         with:
           persist-credentials: false
 
       - name: Run orca.yaml checks
+        timeout-minutes: 90
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
