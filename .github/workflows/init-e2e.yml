@@ -36,7 +36,7 @@ jobs:
   e2e:
     if: github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, ollie-vps]
-    timeout-minutes: 45
+    timeout-minutes: 1440 # mostly queueing for the one-job box; each step has its own limit
     services:
       postgres:
         image: postgres:17
@@ -53,10 +53,13 @@ jobs:
       TIDELINE_E2E_REQUIRED: "1"
     steps:
       - uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           persist-credentials: false
       - run: pnpm bootstrap
+        timeout-minutes: 10
       - name: tideline init on scratch keel and skiff
+        timeout-minutes: 30
         env:
           # The job context (service ports) is only readable at step level.
           TIDELINE_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres

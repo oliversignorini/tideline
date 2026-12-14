@@ -17,11 +17,13 @@ jobs:
     # The version PR (branch release/*) consumes the changesets, so it adds none.
     if: github.actor != 'dependabot[bot]' && !startsWith(github.head_ref, 'release/')
     runs-on: [self-hosted, ollie-vps]
-    timeout-minutes: 5
+    timeout-minutes: 1440 # mostly queueing for the one-job box; each step has its own limit
     steps:
       - uses: actions/checkout@v7
+        timeout-minutes: 3
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: A package change carries a changeset
+        timeout-minutes: 2
         run: node scripts/release.ts needs-changeset "origin/${{ github.base_ref }}"
