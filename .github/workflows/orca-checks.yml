@@ -1,5 +1,6 @@
-# Every pull request: the `checks:` block of orca.yaml (setup, lint, typecheck,
-# test, build), the same commands `slipway verify` runs for a factory job. Runs
+# Every pull request, and every push to beta or main (so a merged commit has its
+# own result): the `checks:` block of orca.yaml (setup, lint, typecheck, test,
+# build), the same commands `slipway verify` runs for a factory job. Runs
 # on Ollie's VPS (self-hosted, label `ollie-vps`: 2 shared cores, 8 GB), where
 # minutes are not billed. Never point this at a hosted runner.
 #
@@ -20,14 +21,19 @@
 name: orca-checks
 on:
   pull_request:
+  push:
+    branches: [beta, main]
   workflow_dispatch:
 
 permissions:
   contents: read
   statuses: write
 
+# A new push to a PR cancels its old run. Runs on a merged commit (a push, or a
+# release PR from beta) are never cancelled: slipway reads a cancelled check as
+# red and would open a revert.
 concurrency:
-  group: orca-checks-${{ github.event.pull_request.number || github.ref }}
+  group: orca-checks-${{ github.head_ref != 'beta' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -48,8 +54,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          # A pull_request run's own SHA is the merge commit; the PR shows
-          # statuses on its head commit.
+          # A pull_request run's own SHA is GitHub's test merge; the PR shows
+          # statuses on its head commit. A push has no PR: its SHA is the commit.
           STATUS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
