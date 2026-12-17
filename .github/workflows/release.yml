@@ -109,7 +109,7 @@ jobs:
       - name: 'Gate 5: conformance, Drizzle adapter'
         run: pnpm --filter @tideline/drizzle-demo exec vitest run src/conformance.test.ts
 
-      - uses: supabase/setup-cli@v1
+      - uses: supabase/setup-cli@v3
         with:
           version: 3.5.0 # the version the gate was proven on; config.toml needs 3.x
 
