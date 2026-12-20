@@ -43,7 +43,7 @@
     "@tideline/client": "workspace:*",
     "@tideline/drizzle": "workspace:*",
     "@tideline/react": "workspace:*",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "drizzle-orm": "^0.45.4",
     "react": "^19.3.1"
   }
