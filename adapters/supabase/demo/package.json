@@ -13,7 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@supabase/supabase-js": "2.120.1",
+    "@supabase/supabase-js": "2.121.0",
     "@tideline/protocol": "workspace:*",
     "@tideline/supabase": "workspace:*",
     "next": "16.5.3",
